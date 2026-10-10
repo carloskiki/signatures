@@ -19,6 +19,15 @@ pub struct Generic<'a, D: OutputSizeUser> {
     pub seed: &'a Output<D>,
 }
 
+impl<D: OutputSizeUser> Generic<'_, D> {
+    // SP 800-208's 192-bit parameter sets use four-byte domain prefixes.
+    const PREFIX_LEN: usize = if D::OutputSize::USIZE == 24 {
+        4
+    } else {
+        D::OutputSize::USIZE
+    };
+}
+
 impl<'a, D: OutputSizeUser> From<&'a Output<D>> for Generic<'a, D> {
     fn from(seed: &'a Output<D>) -> Self {
         Self {
@@ -33,11 +42,10 @@ impl<'a, D: OutputSizeUser> From<&'a Output<D>> for Generic<'a, D> {
 impl<D: Digest> Generic<'_, D> {
     fn prf(&self, kind: u8, high_index: u32, low_index: u32, bit_mask: u8) -> Output<D> {
         let mut digest = D::new();
-        digest.update(&{
-            let mut tmp = Output::<D>::default();
-            tmp[D::OutputSize::USIZE - 1] = 3;
-            tmp
-        });
+        let mut prefix = Output::<D>::default();
+        prefix[D::OutputSize::USIZE - 1] = 3;
+        digest.update(&prefix[D::OutputSize::USIZE - Generic::<D>::PREFIX_LEN..]);
+
         digest.update(self.seed);
         digest.update(self.layer.to_be_bytes());
         digest.update(self.tree.to_be_bytes());
@@ -50,10 +58,6 @@ impl<D: Digest> Generic<'_, D> {
         digest.update([bit_mask]);
         digest.finalize()
     }
-}
-
-impl<D: OutputSizeUser> OutputSizeUser for Generic<'_, D> {
-    type OutputSize = D::OutputSize;
 }
 
 pub struct CoreMemo<D: CoreProxy> {
@@ -79,10 +83,6 @@ impl<D: Digest + CoreProxy<Core: Clone>> CoreMemo<D> {
     }
 }
 
-impl<D: CoreProxy + OutputSizeUser> OutputSizeUser for CoreMemo<D> {
-    type OutputSize = D::OutputSize;
-}
-
 impl<D: OutputSizeUser + CoreProxy> From<&Output<D>> for CoreMemo<D>
 where
     D::OutputSize: Shl<typenum::B1, Output: ArraySize>,
@@ -106,15 +106,25 @@ where
 macro_rules! impl_scheme {
     ([$($bounds:tt)*] $ty:ty) => {
 impl<$($bounds)*> crate::Scheme for $ty {
-    const W: u32 = 16;
+    type Digest = D;
 
-    fn chain(&self, chain_index: u32, hash_index: u32, element: &Output<Self>) -> Output<Self> {
+    const W: u32 = 16;
+    const CHECKSUM_DIGITS: usize = 3;
+
+    fn chain(
+        &self,
+        chain_index: u32,
+        hash_index: u32,
+        element: &Output<Self::Digest>,
+    ) -> Output<Self::Digest> {
         let key = self.prf(0, chain_index, hash_index, 0);
         let bm = self.prf(0, chain_index, hash_index, 1);
         let mut index = 0;
 
         let mut digest = D::new();
-        digest.update(Output::<D>::default());
+        let prefix = Output::<D>::default();
+        digest.update(&prefix[D::OutputSize::USIZE - Generic::<D>::PREFIX_LEN..]);
+
         digest.update(&key);
         digest.update(bm.map(|x| {
             let byte = x ^ element[index];
@@ -126,12 +136,15 @@ impl<$($bounds)*> crate::Scheme for $ty {
 
     fn encode(
         &self,
-        message: &Output<Self>
+        message: &Output<Self::Digest>
     ) -> impl Iterator<Item = u32> {
-        crate::encode::<4>(message, 3)
+        crate::encode::<4>(message, Self::CHECKSUM_DIGITS)
     }
 
-    fn compress(&self, elements: impl IntoIterator<Item = Output<Self>>) -> Output<Self> {
+    fn compress(
+        &self,
+        elements: impl IntoIterator<Item = Output<Self::Digest>>,
+    ) -> Output<Self::Digest> {
         let rand_hash = |left: &[u8], right: &[u8], height: u32, index: u32| {
             let key = self.prf(1, height, index, 0);
             let bm_0 = self.prf(1, height, index, 1);
@@ -139,11 +152,10 @@ impl<$($bounds)*> crate::Scheme for $ty {
 
             let mut h = D::new();
             let mut index = 0;
-            h.update(&{
-                let mut prefix = Output::<D>::default();
-                prefix[D::OutputSize::USIZE - 1] = 1;
-                prefix
-            });
+            let mut prefix = Output::<D>::default();
+            prefix[D::OutputSize::USIZE - 1] = 1;
+            h.update(&prefix[D::OutputSize::USIZE - Generic::<D>::PREFIX_LEN..]);
+
             h.update(&key);
             h.update(bm_0.map(|x| {
                 let byte = x ^ left[index];
@@ -159,7 +171,7 @@ impl<$($bounds)*> crate::Scheme for $ty {
             h.finalize()
         };
 
-        let mut layers: [_; 8] = std::array::from_fn(|_| Output::<Self>::default());
+        let mut layers: [_; 8] = std::array::from_fn(|_| Output::<Self::Digest>::default());
         let mut len = 0u32;
 
         for mut node in elements {
@@ -194,8 +206,11 @@ impl<$($bounds)*> crate::Scheme for $ty {
         root
     }
 
-    fn generate(&self, key: &Output<Self>) -> impl Iterator<Item = Output<Self>> {
-        (0..<Self::OutputSize as Unsigned>::USIZE * 2 + 3).map(move |i| {
+    fn generate(
+        &self,
+        key: &Output<Self::Digest>,
+    ) -> impl Iterator<Item = Output<Self::Digest>> {
+        (0..D::OutputSize::USIZE * 2 + Self::CHECKSUM_DIGITS).map(move |i| {
             let mut digest = D::new();
             digest.update(&{
                 let mut prefix = Output::<D>::default();

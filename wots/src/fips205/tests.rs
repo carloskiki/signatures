@@ -3,7 +3,7 @@ use crate::{
     Scheme,
     tests::{SignatureVector, bytes_from_hex, check, patterned_bytes},
 };
-use digest::{Output, OutputSizeUser};
+use digest::Output;
 
 struct TestVector<const N: usize> {
     layer: u8,
@@ -284,12 +284,12 @@ fn shake_32() {
 
 fn test_vector<S, const N: usize>(scheme: S, vector: &TestVector<N>)
 where
-    S: Scheme<MessageSize = <S as OutputSizeUser>::OutputSize>,
-    Output<S>: From<[u8; N]>,
+    S: Scheme,
+    Output<S::Digest>: From<[u8; N]>,
 {
-    let len = N * 2 + 3;
+    let len = N * 2 + S::CHECKSUM_DIGITS;
     check(&scheme, &vector.expected, len);
-    let private_key = Output::<S>::from(vector.expected.private_key);
+    let private_key = Output::<S::Digest>::from(vector.expected.private_key);
     let starts: Vec<_> = scheme.generate(&private_key).collect();
     assert_eq!(
         starts[0].as_slice(),

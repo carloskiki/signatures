@@ -1,5 +1,5 @@
 use crate::Scheme;
-use digest::{Digest, Output, OutputSizeUser};
+use digest::{Digest, Output};
 
 pub(crate) struct SignatureVector<const N: usize> {
     pub private_key: [u8; N],
@@ -39,12 +39,12 @@ pub(crate) const fn bytes_from_hex<const N: usize>(value: &str) -> [u8; N] {
 
 pub(crate) fn check<S, const N: usize>(scheme: &S, vector: &SignatureVector<N>, len: usize)
 where
-    S: Scheme<MessageSize = <S as OutputSizeUser>::OutputSize>,
-    Output<S>: From<[u8; N]>,
+    S: Scheme,
+    Output<S::Digest>: From<[u8; N]>,
 {
-    let private_key = Output::<S>::from(vector.private_key);
-    let message = Output::<S>::from(vector.message);
-    let public_key = Output::<S>::from(bytes_from_hex::<N>(vector.public_key));
+    let private_key = Output::<S::Digest>::from(vector.private_key);
+    let message = Output::<S::Digest>::from(vector.message);
+    let public_key = Output::<S::Digest>::from(bytes_from_hex::<N>(vector.public_key));
 
     assert_eq!(scheme.generate(&private_key).count(), len);
     let signature: Vec<_> = scheme.sign(&private_key, &message).collect();
@@ -74,8 +74,8 @@ where
     // checksum extremes. These are encoding checks, not additional signatures.
     for message in [
         message,
-        Output::<S>::from([0; N]),
-        Output::<S>::from([0xff; N]),
+        Output::<S::Digest>::from([0; N]),
+        Output::<S::Digest>::from([0xff; N]),
     ] {
         let bits_per_digit = S::W.ilog2() as usize;
         let bit_string: String = message.iter().map(|byte| format!("{byte:08b}")).collect();
@@ -87,13 +87,14 @@ where
                     .fold(0u32, |value, bit| value * 2 + u32::from(bit - b'0'))
             })
             .collect();
+        assert_eq!(len, expected.len() + S::CHECKSUM_DIGITS);
         let mut digits = scheme.encode(&message);
         for &digit in &expected {
             assert_eq!(digits.next(), Some(digit));
         }
         let checksum: u32 = expected.iter().map(|digit| S::W - 1 - digit).sum();
         let mut decoded_checksum = 0;
-        for _ in expected.len()..len {
+        for _ in 0..S::CHECKSUM_DIGITS {
             decoded_checksum = decoded_checksum * S::W + digits.next().unwrap();
         }
         assert_eq!(decoded_checksum, checksum);

@@ -212,8 +212,8 @@ fn sha256_w8() {
 fn test_vector<const W: u32>(mut scheme: Sha256<W>, vector: &TestVector) {
     let len = usize::from(Sha256::<W>::LEN);
     check(&scheme, &vector.expected, len);
-    let private_key = Output::<Sha256<W>>::from(vector.expected.private_key);
-    let randomizer = Output::<Sha256<W>>::from(vector.randomizer);
+    let private_key = Output::<<Sha256<W> as Scheme>::Digest>::from(vector.expected.private_key);
+    let randomizer = Output::<<Sha256<W> as Scheme>::Digest>::from(vector.randomizer);
     let message = scheme.hash_message(&randomizer, vector.message);
     assert_eq!(message.as_slice(), vector.expected.message);
     let starts: Vec<_> = scheme.generate(&private_key).collect();
@@ -225,7 +225,9 @@ fn test_vector<const W: u32>(mut scheme: Sha256<W>, vector: &TestVector) {
         starts[len - 1].as_slice(),
         bytes_from_hex::<32>(vector.last_secret)
     );
-    let public_key = Output::<Sha256<W>>::from(bytes_from_hex::<32>(vector.expected.public_key));
+    let public_key = Output::<<Sha256<W> as Scheme>::Digest>::from(bytes_from_hex::<32>(
+        vector.expected.public_key,
+    ));
     let signature: Vec<_> = scheme.sign(&private_key, &message).collect();
     let changed_message = scheme.hash_message(&randomizer, b"LM-OTS changed message");
     assert!(!scheme.verify(&public_key, &changed_message, signature.clone()));
@@ -249,7 +251,11 @@ fn test_vector<const W: u32>(mut scheme: Sha256<W>, vector: &TestVector) {
     assert!(!changed_scheme.verify(&public_key, &message, signature));
 }
 
-fn check_lms_root<const W: u32>(scheme: &Sha256<W>, public_key: &Output<Sha256<W>>, root: &str) {
+fn check_lms_root<const W: u32>(
+    scheme: &Sha256<W>,
+    public_key: &Output<<Sha256<W> as Scheme>::Digest>,
+    root: &str,
+) {
     // Authenticate K against the published LMS root using the RFC's path.
     // https://www.rfc-editor.org/rfc/rfc8554.html#appendix-F
     let identifier = scheme.identifier;

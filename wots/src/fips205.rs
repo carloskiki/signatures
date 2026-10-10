@@ -1,9 +1,11 @@
+use crate::TruncateWrapper;
 use digest::{
-    Digest, ExtendableOutput, Output, OutputSizeUser,
+    Digest, ExtendableOutput, Output, XofFixedWrapper,
     array::ArraySize,
     block_api::{CoreProxy, UpdateCore},
     common::Block,
-    typenum::{Const, ToUInt, U},
+    consts::U32,
+    typenum::{Const, IsLessOrEqual, ToUInt, True, U},
 };
 use sha2::{Sha256, Sha512};
 
@@ -79,15 +81,15 @@ impl<const N: usize> Shake<'_, N> {
     }
 }
 
-pub struct Sha2<const N: usize> {
+pub struct Sha2<'a, const N: usize> {
     pub layer: u8,
     pub tree: u64,
     pub address: u32,
     digest_prefix: <Sha256 as CoreProxy>::Core,
-    seed: [u8; N],
+    seed: &'a [u8; N],
 }
 
-impl<'a, const N: usize> From<&'a [u8; N]> for Sha2<N> {
+impl<'a, const N: usize> From<&'a [u8; N]> for Sha2<'a, N> {
     fn from(seed: &'a [u8; N]) -> Self {
         const {
             if !matches!(N, 16 | 24 | 32) {
@@ -105,12 +107,12 @@ impl<'a, const N: usize> From<&'a [u8; N]> for Sha2<N> {
             tree: 0,
             address: 0,
             digest_prefix,
-            seed: *seed,
+            seed,
         }
     }
 }
 
-impl<const N: usize> Sha2<N> {
+impl<const N: usize> Sha2<'_, N> {
     fn update_address(
         &self,
         digest: &mut impl digest::Update,
@@ -161,42 +163,43 @@ impl<const N: usize> Sha2<N> {
 }
 
 macro_rules! impl_scheme {
-    ($ty:ty) => {
-        impl<const N: usize> OutputSizeUser for $ty
-        where
-            Const<N>: ToUInt,
-            U<N>: ArraySize,
-        {
-            type OutputSize = U<N>;
-        }
-
+    ($ty:ty, $digest:ty) => {
         impl<const N: usize> crate::Scheme for $ty
         where
             Const<N>: ToUInt,
-            U<N>: ArraySize<ArrayType<u8> = [u8; N]>,
+            U<N>: ArraySize<ArrayType<u8> = [u8; N]> + IsLessOrEqual<U32, Output = True>,
         {
+            type Digest = $digest;
+
             const W: u32 = 16;
+            const CHECKSUM_DIGITS: usize = 3;
 
             fn chain(
                 &self,
                 chain_index: u32,
                 hash_index: u32,
-                element: &Output<Self>,
-            ) -> Output<Self> {
+                element: &Output<Self::Digest>,
+            ) -> Output<Self::Digest> {
                 self.digest(WOTS_HASH, chain_index, hash_index, element.as_ref())
                     .into()
             }
 
-            fn encode(&self, message: &Output<Self>) -> impl Iterator<Item = u32> {
-                crate::encode::<4>(message, 3)
+            fn encode(&self, message: &Output<Self::Digest>) -> impl Iterator<Item = u32> {
+                crate::encode::<4>(message, Self::CHECKSUM_DIGITS)
             }
 
-            fn compress(&self, elements: impl IntoIterator<Item = Output<Self>>) -> Output<Self> {
+            fn compress(
+                &self,
+                elements: impl IntoIterator<Item = Output<Self::Digest>>,
+            ) -> Output<Self::Digest> {
                 self.compress_elements(elements).into()
             }
 
-            fn generate(&self, key: &Output<Self>) -> impl Iterator<Item = Output<Self>> {
-                (0..(N * 2 + 3) as u32).map(move |chain_index| {
+            fn generate(
+                &self,
+                key: &Output<Self::Digest>,
+            ) -> impl Iterator<Item = Output<Self::Digest>> {
+                (0..(N * 2 + Self::CHECKSUM_DIGITS) as u32).map(move |chain_index| {
                     self.digest(WOTS_PRF, chain_index, 0, key.as_ref()).into()
                 })
             }
@@ -204,5 +207,5 @@ macro_rules! impl_scheme {
     };
 }
 
-impl_scheme!(Shake<'_, N>);
-impl_scheme!(Sha2<N>);
+impl_scheme!(Shake<'_, N>, XofFixedWrapper<shake::Shake256, U<N>>);
+impl_scheme!(Sha2<'_, N>, TruncateWrapper<Sha256, U<N>>);
