@@ -209,7 +209,10 @@ fn sha256_w8() {
     }
 }
 
-fn test_vector<const W: u32>(mut scheme: Sha256<W>, vector: &TestVector) {
+fn test_vector<const W: u32>(mut scheme: Sha256<'_, W>, vector: &TestVector)
+where
+    for<'a> Sha256<'a, W>: Scheme<Digest = sha2::Sha256>,
+{
     let len = usize::from(Sha256::<W>::LEN);
     check(&scheme, &vector.expected, len);
     let private_key = Output::<<Sha256<W> as Scheme>::Digest>::from(vector.expected.private_key);
@@ -252,10 +255,12 @@ fn test_vector<const W: u32>(mut scheme: Sha256<W>, vector: &TestVector) {
 }
 
 fn check_lms_root<const W: u32>(
-    scheme: &Sha256<W>,
-    public_key: &Output<<Sha256<W> as Scheme>::Digest>,
+    scheme: &Sha256<'_, W>,
+    public_key: &Output<sha2::Sha256>,
     root: &str,
-) {
+) where
+    for<'a> Sha256<'a, W>: Scheme<Digest = sha2::Sha256>,
+{
     // Authenticate K against the published LMS root using the RFC's path.
     // https://www.rfc-editor.org/rfc/rfc8554.html#appendix-F
     let identifier = scheme.identifier;

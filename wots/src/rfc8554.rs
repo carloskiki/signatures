@@ -4,7 +4,11 @@
 //! [`Sha256::hash_message`]. Signatures contain the chain elements y, and public
 //! keys contain K; typecodes, the randomizer C, and LMS/HSS framing are external.
 
-use digest::{Digest, Output};
+use digest::{
+    Digest, Output,
+    consts::{U2, U3, U4, U5, U9, U16, U256},
+    typenum::Unsigned,
+};
 
 #[cfg(test)]
 mod tests;
@@ -78,45 +82,53 @@ impl<const LOG_W: u32> Sha256<'_, LOG_W> {
     }
 }
 
-impl<const LOG_W: u32> crate::Scheme for Sha256<'_, LOG_W> {
-    type Digest = sha2::Sha256;
+macro_rules! impl_scheme {
+    ($log_w:literal, $w:ty, $checksum_digits:ty) => {
+        impl crate::Scheme for Sha256<'_, $log_w> {
+            type Digest = sha2::Sha256;
+            type W = $w;
+            type ChecksumDigits = $checksum_digits;
 
-    const W: u32 = {
-        assert!(matches!(LOG_W, 1 | 2 | 4 | 8), "Invalid W parameter");
-        1 << LOG_W
-    };
-    const CHECKSUM_DIGITS: usize = Self::LEN as usize - 256 / LOG_W as usize;
+            fn chain(
+                &self,
+                chain_index: u32,
+                hash_index: u32,
+                element: &Output<Self::Digest>,
+            ) -> Output<Self::Digest> {
+                self.digest(
+                    chain_index.try_into().expect("chain index must fit in u16"),
+                    hash_index.try_into().expect("hash index must fit in u8"),
+                    element,
+                )
+            }
 
-    fn chain(
-        &self,
-        chain_index: u32,
-        hash_index: u32,
-        element: &Output<Self::Digest>,
-    ) -> Output<Self::Digest> {
-        self.digest(
-            chain_index.try_into().expect("chain index must fit in u16"),
-            hash_index.try_into().expect("hash index must fit in u8"),
-            element,
-        )
-    }
+            fn encode(&self, message: &Output<Self::Digest>) -> impl Iterator<Item = u32> {
+                crate::encode::<$log_w>(message, Self::ChecksumDigits::USIZE)
+            }
 
-    fn encode(&self, message: &Output<Self::Digest>) -> impl Iterator<Item = u32> {
-        crate::encode::<LOG_W>(message, Self::CHECKSUM_DIGITS)
-    }
+            fn compress(
+                &self,
+                elements: impl IntoIterator<Item = Output<Self::Digest>>,
+            ) -> Output<Self::Digest> {
+                let mut digest = self.digest_state();
+                digest.update(D_PBLC.to_be_bytes());
+                for element in elements {
+                    digest.update(element);
+                }
+                digest.finalize()
+            }
 
-    fn compress(
-        &self,
-        elements: impl IntoIterator<Item = Output<Self::Digest>>,
-    ) -> Output<Self::Digest> {
-        let mut digest = self.digest_state();
-        digest.update(D_PBLC.to_be_bytes());
-        for element in elements {
-            digest.update(element);
+            fn generate(
+                &self,
+                key: &Output<Self::Digest>,
+            ) -> impl Iterator<Item = Output<Self::Digest>> {
+                (0..Self::LEN).map(move |chain_index| self.digest(chain_index, 0xff, key))
+            }
         }
-        digest.finalize()
-    }
-
-    fn generate(&self, key: &Output<Self::Digest>) -> impl Iterator<Item = Output<Self::Digest>> {
-        (0..Self::LEN).map(move |chain_index| self.digest(chain_index, 0xff, key))
-    }
+    };
 }
+
+impl_scheme!(1, U2, U9);
+impl_scheme!(2, U4, U5);
+impl_scheme!(4, U16, U3);
+impl_scheme!(8, U256, U2);

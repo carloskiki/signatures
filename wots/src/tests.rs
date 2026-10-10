@@ -1,5 +1,5 @@
 use crate::Scheme;
-use digest::{Digest, Output};
+use digest::{Digest, Output, typenum::Unsigned};
 
 pub(crate) struct SignatureVector<const N: usize> {
     pub private_key: [u8; N],
@@ -77,7 +77,7 @@ where
         Output::<S::Digest>::from([0; N]),
         Output::<S::Digest>::from([0xff; N]),
     ] {
-        let bits_per_digit = S::W.ilog2() as usize;
+        let bits_per_digit = S::W::U32.ilog2() as usize;
         let bit_string: String = message.iter().map(|byte| format!("{byte:08b}")).collect();
         let expected: Vec<_> = bit_string
             .as_bytes()
@@ -87,15 +87,15 @@ where
                     .fold(0u32, |value, bit| value * 2 + u32::from(bit - b'0'))
             })
             .collect();
-        assert_eq!(len, expected.len() + S::CHECKSUM_DIGITS);
+        assert_eq!(len, expected.len() + S::ChecksumDigits::USIZE);
         let mut digits = scheme.encode(&message);
         for &digit in &expected {
             assert_eq!(digits.next(), Some(digit));
         }
-        let checksum: u32 = expected.iter().map(|digit| S::W - 1 - digit).sum();
+        let checksum: u32 = expected.iter().map(|digit| S::W::U32 - 1 - digit).sum();
         let mut decoded_checksum = 0;
-        for _ in 0..S::CHECKSUM_DIGITS {
-            decoded_checksum = decoded_checksum * S::W + digits.next().unwrap();
+        for _ in 0..S::ChecksumDigits::USIZE {
+            decoded_checksum = decoded_checksum * S::W::U32 + digits.next().unwrap();
         }
         assert_eq!(decoded_checksum, checksum);
         assert_eq!(digits.next(), None);

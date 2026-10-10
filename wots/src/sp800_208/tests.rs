@@ -3,7 +3,7 @@ use crate::{
     Scheme,
     tests::{SignatureVector, bytes_from_hex, check, patterned_bytes},
 };
-use digest::Output;
+use digest::{Output, typenum::Unsigned};
 
 struct TestVector<const N: usize> {
     layer: u32,
@@ -205,7 +205,7 @@ where
     S: Scheme,
     Output<S::Digest>: From<[u8; N]>,
 {
-    let len = N * 2 + S::CHECKSUM_DIGITS;
+    let len = N * 2 + S::ChecksumDigits::USIZE;
     check(&scheme, &vector.expected, len);
 
     let private_key = Output::<S::Digest>::from(vector.expected.private_key);

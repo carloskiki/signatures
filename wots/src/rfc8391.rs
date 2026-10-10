@@ -3,7 +3,7 @@ use digest::{
     array::ArraySize,
     block_api::{CoreProxy, UpdateCore},
     common::{Block, BlockSizeUser},
-    consts::{U32, U64},
+    consts::{U3, U16, U32, U64},
     typenum::{self, Unsigned},
 };
 use std::ops::Shl;
@@ -108,8 +108,8 @@ macro_rules! impl_scheme {
 impl<$($bounds)*> crate::Scheme for $ty {
     type Digest = D;
 
-    const W: u32 = 16;
-    const CHECKSUM_DIGITS: usize = 3;
+    type W = U16;
+    type ChecksumDigits = U3;
 
     fn chain(
         &self,
@@ -138,7 +138,7 @@ impl<$($bounds)*> crate::Scheme for $ty {
         &self,
         message: &Output<Self::Digest>
     ) -> impl Iterator<Item = u32> {
-        crate::encode::<4>(message, Self::CHECKSUM_DIGITS)
+        crate::encode::<4>(message, Self::ChecksumDigits::USIZE)
     }
 
     fn compress(
@@ -210,7 +210,7 @@ impl<$($bounds)*> crate::Scheme for $ty {
         &self,
         key: &Output<Self::Digest>,
     ) -> impl Iterator<Item = Output<Self::Digest>> {
-        (0..D::OutputSize::USIZE * 2 + Self::CHECKSUM_DIGITS).map(move |i| {
+        (0..D::OutputSize::USIZE * 2 + Self::ChecksumDigits::USIZE).map(move |i| {
             let mut digest = D::new();
             digest.update(&{
                 let mut prefix = Output::<D>::default();

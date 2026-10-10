@@ -1,7 +1,7 @@
 use crate::{Scheme, TruncateWrapper, rfc8391::Generic};
 use digest::{
     OutputSizeUser, XofFixedWrapper,
-    consts::{U24, U32},
+    consts::{U3, U16, U24, U32},
     typenum::Unsigned,
 };
 use sha2::Sha256;
@@ -22,8 +22,8 @@ impl<'a, D: OutputSizeUser> From<&'a digest::Output<D>> for Nist<'a, D> {
 impl<D: digest::Digest + OutputSizeUser> Scheme for Nist<'_, D> {
     type Digest = D;
 
-    const W: u32 = 16;
-    const CHECKSUM_DIGITS: usize = 3;
+    type W = U16;
+    type ChecksumDigits = U3;
 
     fn chain(
         &self,
@@ -56,7 +56,7 @@ impl<D: digest::Digest + OutputSizeUser> Scheme for Nist<'_, D> {
             )
         }
 
-        (0..D::OutputSize::USIZE * 2 + Self::CHECKSUM_DIGITS).map(move |chain_index| {
+        (0..D::OutputSize::USIZE * 2 + Self::ChecksumDigits::USIZE).map(move |chain_index| {
             let mut digest = D::new();
 
             // PRFkeygen uses toByte(4, 4) for the 192-bit parameter sets and

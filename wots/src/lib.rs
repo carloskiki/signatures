@@ -12,7 +12,7 @@
 use digest::{
     Digest, FixedOutput, HashMarker, Output, OutputSizeUser, Update,
     array::ArraySize,
-    typenum::{IsLessOrEqual, True},
+    typenum::{IsLessOrEqual, True, Unsigned},
 };
 
 /// Implementation defined in `RFC 8391`.
@@ -43,11 +43,11 @@ pub trait Scheme: Sized {
     /// Digest whose output is used for messages, keys, and chain elements.
     type Digest: Digest;
 
-    /// The modulo of a message digit.
-    const W: u32;
+    /// The radix of a message digit.
+    type W: Unsigned;
 
     /// The number of digits in the checksum.
-    const CHECKSUM_DIGITS: usize;
+    type ChecksumDigits: Unsigned;
 
     /// The chain function of the WOTS scheme. It takes a chain index, a hash index, and an input
     /// element, and returns the output of the chain function.
@@ -96,7 +96,7 @@ pub trait Scheme: Sized {
         &self.compress(kernel(
             zip_eq(
                 signature.into_iter(),
-                self.encode(message).map(|digit| digit..Self::W - 1),
+                self.encode(message).map(|digit| digit..Self::W::U32 - 1),
                 &mut equal_length,
             ),
             self,
@@ -107,7 +107,8 @@ pub trait Scheme: Sized {
     /// Compute the verifying key derived from a signing key.
     fn verifying_key(&self, key: &Output<Self::Digest>) -> Output<Self::Digest> {
         self.compress(kernel(
-            self.generate(key).zip(std::iter::repeat(0..Self::W - 1)),
+            self.generate(key)
+                .zip(std::iter::repeat(0..Self::W::U32 - 1)),
             self,
         ))
     }

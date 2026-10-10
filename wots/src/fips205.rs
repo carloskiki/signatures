@@ -4,8 +4,8 @@ use digest::{
     array::ArraySize,
     block_api::{CoreProxy, UpdateCore},
     common::Block,
-    consts::U32,
-    typenum::{Const, IsLessOrEqual, ToUInt, True, U},
+    consts::{U3, U16, U32},
+    typenum::{Const, IsLessOrEqual, ToUInt, True, U, Unsigned},
 };
 use sha2::{Sha256, Sha512};
 
@@ -171,8 +171,8 @@ macro_rules! impl_scheme {
         {
             type Digest = $digest;
 
-            const W: u32 = 16;
-            const CHECKSUM_DIGITS: usize = 3;
+            type W = U16;
+            type ChecksumDigits = U3;
 
             fn chain(
                 &self,
@@ -185,7 +185,7 @@ macro_rules! impl_scheme {
             }
 
             fn encode(&self, message: &Output<Self::Digest>) -> impl Iterator<Item = u32> {
-                crate::encode::<4>(message, Self::CHECKSUM_DIGITS)
+                crate::encode::<4>(message, Self::ChecksumDigits::USIZE)
             }
 
             fn compress(
@@ -199,7 +199,7 @@ macro_rules! impl_scheme {
                 &self,
                 key: &Output<Self::Digest>,
             ) -> impl Iterator<Item = Output<Self::Digest>> {
-                (0..(N * 2 + Self::CHECKSUM_DIGITS) as u32).map(move |chain_index| {
+                (0..(N * 2 + Self::ChecksumDigits::USIZE) as u32).map(move |chain_index| {
                     self.digest(WOTS_PRF, chain_index, 0, key.as_ref()).into()
                 })
             }
