@@ -102,7 +102,7 @@ macro_rules! impl_scheme {
                 )
             }
 
-            fn encode(&self, message: &Output<Self::Digest>) -> impl Iterator<Item = u32> {
+            fn encode(message: &Output<Self::Digest>) -> impl Iterator<Item = u32> {
                 crate::encode::<$log_w>(message, Self::ChecksumDigits::USIZE)
             }
 

@@ -59,7 +59,7 @@ pub trait Scheme: Sized {
     ) -> Output<Self::Digest>;
 
     /// Encodes a message into a sequence of digits. Each digit is in the range `0..W`.
-    fn encode(&self, message: &Output<Self::Digest>) -> impl Iterator<Item = u32>;
+    fn encode(message: &Output<Self::Digest>) -> impl Iterator<Item = u32>;
 
     /// Compresses a sequence of elements into a single element. Compression is used to compute the
     /// verifying of the signature from the last chain element of each chain.
@@ -80,7 +80,7 @@ pub trait Scheme: Sized {
     ) -> impl Iterator<Item = Output<Self::Digest>> {
         kernel(
             self.generate(key)
-                .zip(self.encode(message).map(|end| 0..end)),
+                .zip(Self::encode(message).map(|end| 0..end)),
             self,
         )
     }
@@ -96,7 +96,7 @@ pub trait Scheme: Sized {
         &self.compress(kernel(
             zip_eq(
                 signature.into_iter(),
-                self.encode(message).map(|digit| digit..Self::W::U32 - 1),
+                Self::encode(message).map(|digit| digit..Self::W::U32 - 1),
                 &mut equal_length,
             ),
             self,

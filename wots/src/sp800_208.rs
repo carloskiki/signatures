@@ -34,8 +34,8 @@ impl<D: digest::Digest + OutputSizeUser> Scheme for Nist<'_, D> {
         self.0.chain(chain_index, hash_index, element)
     }
 
-    fn encode(&self, message: &digest::Output<Self::Digest>) -> impl Iterator<Item = u32> {
-        self.0.encode(message)
+    fn encode(message: &digest::Output<Self::Digest>) -> impl Iterator<Item = u32> {
+        Generic::<D>::encode(message)
     }
 
     fn compress(

@@ -88,7 +88,7 @@ where
             })
             .collect();
         assert_eq!(len, expected.len() + S::ChecksumDigits::USIZE);
-        let mut digits = scheme.encode(&message);
+        let mut digits = S::encode(&message);
         for &digit in &expected {
             assert_eq!(digits.next(), Some(digit));
         }

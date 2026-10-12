@@ -184,7 +184,7 @@ macro_rules! impl_scheme {
                     .into()
             }
 
-            fn encode(&self, message: &Output<Self::Digest>) -> impl Iterator<Item = u32> {
+            fn encode(message: &Output<Self::Digest>) -> impl Iterator<Item = u32> {
                 crate::encode::<4>(message, Self::ChecksumDigits::USIZE)
             }
 
