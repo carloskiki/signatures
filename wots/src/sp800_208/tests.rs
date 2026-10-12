@@ -1,9 +1,9 @@
 use super::{Sha2_192, Sha2_256, Shake256_192, Shake256_256};
 use crate::{
-    Scheme,
+    Element, Scheme,
     tests::{SignatureVector, bytes_from_hex, check, patterned_bytes},
 };
-use digest::{Output, typenum::Unsigned};
+use digest::typenum::Unsigned;
 
 struct TestVector<const N: usize> {
     layer: u32,
@@ -155,7 +155,7 @@ const SHAKE256_256: [TestVector<32>; 2] = [
 #[test]
 fn sha2_192() {
     for vector in &SHA2_192 {
-        let seed = Output::<<Sha2_192 as Scheme>::Digest>::from(vector.seed);
+        let seed = Element::<Sha2_192>::from(vector.seed);
         let mut scheme = Sha2_192::from(&seed);
         scheme.0.layer = vector.layer;
         scheme.0.tree = vector.tree;
@@ -167,7 +167,7 @@ fn sha2_192() {
 #[test]
 fn sha2_256() {
     for vector in &SHA2_256 {
-        let seed = Output::<<Sha2_256 as Scheme>::Digest>::from(vector.seed);
+        let seed = Element::<Sha2_256>::from(vector.seed);
         let mut scheme = Sha2_256::from(&seed);
         scheme.0.layer = vector.layer;
         scheme.0.tree = vector.tree;
@@ -179,7 +179,7 @@ fn sha2_256() {
 #[test]
 fn shake256_192() {
     for vector in &SHAKE256_192 {
-        let seed = Output::<<Shake256_192 as Scheme>::Digest>::from(vector.seed);
+        let seed = Element::<Shake256_192>::from(vector.seed);
         let mut scheme = Shake256_192::from(&seed);
         scheme.0.layer = vector.layer;
         scheme.0.tree = vector.tree;
@@ -191,7 +191,7 @@ fn shake256_192() {
 #[test]
 fn shake256_256() {
     for vector in &SHAKE256_256 {
-        let seed = Output::<<Shake256_256 as Scheme>::Digest>::from(vector.seed);
+        let seed = Element::<Shake256_256>::from(vector.seed);
         let mut scheme = Shake256_256::from(&seed);
         scheme.0.layer = vector.layer;
         scheme.0.tree = vector.tree;
@@ -203,12 +203,12 @@ fn shake256_256() {
 fn test_vector<S, const N: usize>(scheme: S, vector: &TestVector<N>)
 where
     S: Scheme,
-    Output<S::Digest>: From<[u8; N]>,
+    Element<S>: From<[u8; N]>,
 {
-    let len = N * 2 + S::ChecksumDigits::USIZE;
+    let len = S::SignatureLength::USIZE;
     check(&scheme, &vector.expected, len);
 
-    let private_key = Output::<S::Digest>::from(vector.expected.private_key);
+    let private_key = Element::<S>::from(vector.expected.private_key);
     let starts: Vec<_> = scheme.generate(&private_key).collect();
     assert_eq!(
         starts[0].as_slice(),

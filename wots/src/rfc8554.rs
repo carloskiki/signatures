@@ -4,9 +4,10 @@
 //! [`Sha256::hash_message`]. Signatures contain the chain elements y, and public
 //! keys contain K; typecodes, the randomizer C, and LMS/HSS framing are external.
 
+use crate::Element;
 use digest::{
     Digest, Output,
-    consts::{U2, U3, U4, U5, U9, U16, U256},
+    consts::{U34, U67, U133, U265},
     typenum::Unsigned,
 };
 
@@ -17,18 +18,18 @@ const D_PBLC: u16 = 0x8080;
 const D_MESG: u16 = 0x8181;
 
 /// LMOTS_SHA256_N32 with RFC parameter `W` bits per digit (1, 2, 4, or 8).
-/// The radix used by [`crate::Scheme::W`] is `2^W`.
+/// [`crate::Scheme::W`] gives the number of bits per digit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Sha256<'a, const LOG_W: u32 = 4> {
+pub struct Sha256<'a, const W: u32 = 4> {
     /// LMS key identifier I.
     pub identifier: &'a [u8; 16],
     /// LMS leaf number q.
     pub address: u32,
 }
 
-impl<'a, const LOG_W: u32> From<&'a [u8; 16]> for Sha256<'a, LOG_W> {
+impl<'a, const W: u32> From<&'a [u8; 16]> for Sha256<'a, W> {
     fn from(identifier: &'a [u8; 16]) -> Self {
-        const { assert!(matches!(LOG_W, 1 | 2 | 4 | 8), "Invalid W parameter") };
+        const { assert!(matches!(W, 1 | 2 | 4 | 8), "Invalid W parameter") };
         Self {
             identifier,
             address: 0,
@@ -36,9 +37,9 @@ impl<'a, const LOG_W: u32> From<&'a [u8; 16]> for Sha256<'a, LOG_W> {
     }
 }
 
-impl<const LOG_W: u32> Sha256<'_, LOG_W> {
+impl<const W: u32> Sha256<'_, W> {
     // Number of chains p from RFC 8554, Table 1.
-    const LEN: u16 = match LOG_W {
+    const LEN: u16 = match W {
         1 => 265,
         2 => 133,
         4 => 67,
@@ -83,18 +84,18 @@ impl<const LOG_W: u32> Sha256<'_, LOG_W> {
 }
 
 macro_rules! impl_scheme {
-    ($log_w:literal, $w:ty, $checksum_digits:ty) => {
+    ($log_w:literal, $length:ty) => {
         impl crate::Scheme for Sha256<'_, $log_w> {
             type Digest = sha2::Sha256;
-            type W = $w;
-            type ChecksumDigits = $checksum_digits;
+            const W: u32 = $log_w;
+            type SignatureLength = $length;
 
             fn chain(
                 &self,
                 chain_index: u32,
                 hash_index: u32,
-                element: &Output<Self::Digest>,
-            ) -> Output<Self::Digest> {
+                element: &Element<Self>,
+            ) -> Element<Self> {
                 self.digest(
                     chain_index.try_into().expect("chain index must fit in u16"),
                     hash_index.try_into().expect("hash index must fit in u8"),
@@ -102,14 +103,11 @@ macro_rules! impl_scheme {
                 )
             }
 
-            fn encode(message: &Output<Self::Digest>) -> impl Iterator<Item = u32> {
-                crate::encode::<$log_w>(message, Self::ChecksumDigits::USIZE)
+            fn encode(message: &Element<Self>) -> impl Iterator<Item = u32> {
+                crate::encode::<$log_w>(message, Self::SignatureLength::USIZE - 256 / $log_w)
             }
 
-            fn compress(
-                &self,
-                elements: impl IntoIterator<Item = Output<Self::Digest>>,
-            ) -> Output<Self::Digest> {
+            fn compress(&self, elements: impl IntoIterator<Item = Element<Self>>) -> Element<Self> {
                 let mut digest = self.digest_state();
                 digest.update(D_PBLC.to_be_bytes());
                 for element in elements {
@@ -118,17 +116,14 @@ macro_rules! impl_scheme {
                 digest.finalize()
             }
 
-            fn generate(
-                &self,
-                key: &Output<Self::Digest>,
-            ) -> impl Iterator<Item = Output<Self::Digest>> {
+            fn generate(&self, key: &Element<Self>) -> impl Iterator<Item = Element<Self>> {
                 (0..Self::LEN).map(move |chain_index| self.digest(chain_index, 0xff, key))
             }
         }
     };
 }
 
-impl_scheme!(1, U2, U9);
-impl_scheme!(2, U4, U5);
-impl_scheme!(4, U16, U3);
-impl_scheme!(8, U256, U2);
+impl_scheme!(1, U265);
+impl_scheme!(2, U133);
+impl_scheme!(4, U67);
+impl_scheme!(8, U34);

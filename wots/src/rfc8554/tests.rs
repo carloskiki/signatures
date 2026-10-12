@@ -1,6 +1,6 @@
 use super::Sha256;
 use crate::{
-    Scheme,
+    Element, Scheme,
     tests::{SignatureVector, bytes_from_hex, check, patterned_bytes},
 };
 use digest::{Digest, Output};
@@ -214,9 +214,9 @@ where
     for<'a> Sha256<'a, W>: Scheme<Digest = sha2::Sha256>,
 {
     let len = usize::from(Sha256::<W>::LEN);
-    check(&scheme, &vector.expected, len);
-    let private_key = Output::<<Sha256<W> as Scheme>::Digest>::from(vector.expected.private_key);
-    let randomizer = Output::<<Sha256<W> as Scheme>::Digest>::from(vector.randomizer);
+    check::<Sha256<W>, 32>(&scheme, &vector.expected, len);
+    let private_key = Element::<Sha256<W>>::from(vector.expected.private_key);
+    let randomizer = Element::<Sha256<W>>::from(vector.randomizer);
     let message = scheme.hash_message(&randomizer, vector.message);
     assert_eq!(message.as_slice(), vector.expected.message);
     let starts: Vec<_> = scheme.generate(&private_key).collect();
@@ -228,22 +228,20 @@ where
         starts[len - 1].as_slice(),
         bytes_from_hex::<32>(vector.last_secret)
     );
-    let public_key = Output::<<Sha256<W> as Scheme>::Digest>::from(bytes_from_hex::<32>(
-        vector.expected.public_key,
-    ));
-    let signature: Vec<_> = scheme.sign(&private_key, &message).collect();
+    let public_key = Element::<Sha256<W>>::from(bytes_from_hex::<32>(vector.expected.public_key));
+    let signature = scheme.sign(&private_key, &message);
     let changed_message = scheme.hash_message(&randomizer, b"LM-OTS changed message");
-    assert!(!scheme.verify(&public_key, &changed_message, signature.clone()));
+    assert!(!scheme.verify(&public_key, &changed_message, &signature));
     let mut changed_randomizer = randomizer;
     changed_randomizer[0] ^= 1;
     let changed_message = scheme.hash_message(&changed_randomizer, vector.message);
-    assert!(!scheme.verify(&public_key, &changed_message, signature.clone()));
+    assert!(!scheme.verify(&public_key, &changed_message, &signature));
 
     if let Some(root) = vector.lms_root {
-        check_lms_root(&scheme, &public_key, root);
+        check_lms_root::<W>(&scheme, &public_key, root);
     }
     scheme.address ^= 1;
-    assert!(!scheme.verify(&public_key, &message, signature.clone()));
+    assert!(!scheme.verify(&public_key, &message, &signature));
     scheme.address ^= 1;
     let mut changed_identifier = vector.identifier;
     changed_identifier[0] ^= 1;
@@ -251,16 +249,14 @@ where
         identifier: &changed_identifier,
         address: scheme.address,
     };
-    assert!(!changed_scheme.verify(&public_key, &message, signature));
+    assert!(!changed_scheme.verify(&public_key, &message, &signature));
 }
 
 fn check_lms_root<const W: u32>(
     scheme: &Sha256<'_, W>,
     public_key: &Output<sha2::Sha256>,
     root: &str,
-) where
-    for<'a> Sha256<'a, W>: Scheme<Digest = sha2::Sha256>,
-{
+) {
     // Authenticate K against the published LMS root using the RFC's path.
     // https://www.rfc-editor.org/rfc/rfc8554.html#appendix-F
     let identifier = scheme.identifier;

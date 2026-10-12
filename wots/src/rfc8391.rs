@@ -1,12 +1,13 @@
+use crate::Element;
 use digest::{
     Digest, Output, OutputSizeUser, XofFixedWrapper,
     array::ArraySize,
     block_api::{CoreProxy, UpdateCore},
     common::{Block, BlockSizeUser},
-    consts::{U3, U16, U32, U64},
-    typenum::{self, Unsigned},
+    consts::{U2, U3, U32, U64},
+    typenum::{self, Prod, Sum, Unsigned},
 };
-use std::ops::Shl;
+use std::ops::{Add, Mul, Shl};
 
 #[cfg(test)]
 mod tests;
@@ -105,18 +106,21 @@ where
 
 macro_rules! impl_scheme {
     ([$($bounds:tt)*] $ty:ty) => {
-impl<$($bounds)*> crate::Scheme for $ty {
+impl<$($bounds)*> crate::Scheme for $ty
+where
+    D::OutputSize: Mul<U2, Output: Add<U3, Output: ArraySize>>,
+{
     type Digest = D;
 
-    type W = U16;
-    type ChecksumDigits = U3;
+    const W: u32 = 4;
+    type SignatureLength = Sum<Prod<D::OutputSize, U2>, U3>;
 
     fn chain(
         &self,
         chain_index: u32,
         hash_index: u32,
-        element: &Output<Self::Digest>,
-    ) -> Output<Self::Digest> {
+        element: &Element<Self>,
+    ) -> Element<Self> {
         let key = self.prf(0, chain_index, hash_index, 0);
         let bm = self.prf(0, chain_index, hash_index, 1);
         let mut index = 0;
@@ -134,14 +138,14 @@ impl<$($bounds)*> crate::Scheme for $ty {
         digest.finalize()
     }
 
-    fn encode(message: &Output<Self::Digest>) -> impl Iterator<Item = u32> {
-        crate::encode::<4>(message, Self::ChecksumDigits::USIZE)
+    fn encode(message: &Element<Self>) -> impl Iterator<Item = u32> {
+        crate::encode::<4>(message, 3)
     }
 
     fn compress(
         &self,
-        elements: impl IntoIterator<Item = Output<Self::Digest>>,
-    ) -> Output<Self::Digest> {
+        elements: impl IntoIterator<Item = Element<Self>>,
+    ) -> Element<Self> {
         let rand_hash = |left: &[u8], right: &[u8], height: u32, index: u32| {
             let key = self.prf(1, height, index, 0);
             let bm_0 = self.prf(1, height, index, 1);
@@ -168,7 +172,7 @@ impl<$($bounds)*> crate::Scheme for $ty {
             h.finalize()
         };
 
-        let mut layers: [_; 8] = std::array::from_fn(|_| Output::<Self::Digest>::default());
+        let mut layers: [_; 8] = std::array::from_fn(|_| Element::<Self>::default());
         let mut len = 0u32;
 
         for mut node in elements {
@@ -205,9 +209,9 @@ impl<$($bounds)*> crate::Scheme for $ty {
 
     fn generate(
         &self,
-        key: &Output<Self::Digest>,
-    ) -> impl Iterator<Item = Output<Self::Digest>> {
-        (0..D::OutputSize::USIZE * 2 + Self::ChecksumDigits::USIZE).map(move |i| {
+        key: &Element<Self>,
+    ) -> impl Iterator<Item = Element<Self>> {
+        (0..Self::SignatureLength::USIZE).map(move |i| {
             let mut digest = D::new();
             digest.update(&{
                 let mut prefix = Output::<D>::default();

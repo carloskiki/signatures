@@ -1,9 +1,9 @@
 use super::{Sha2, Shake};
 use crate::{
-    Scheme,
+    Element, Scheme,
     tests::{SignatureVector, bytes_from_hex, check, patterned_bytes},
 };
-use digest::{Output, typenum::Unsigned};
+use digest::typenum::Unsigned;
 
 struct TestVector<const N: usize> {
     layer: u8,
@@ -285,11 +285,11 @@ fn shake_32() {
 fn test_vector<S, const N: usize>(scheme: S, vector: &TestVector<N>)
 where
     S: Scheme,
-    Output<S::Digest>: From<[u8; N]>,
+    Element<S>: From<[u8; N]>,
 {
-    let len = N * 2 + S::ChecksumDigits::USIZE;
+    let len = S::SignatureLength::USIZE;
     check(&scheme, &vector.expected, len);
-    let private_key = Output::<S::Digest>::from(vector.expected.private_key);
+    let private_key = Element::<S>::from(vector.expected.private_key);
     let starts: Vec<_> = scheme.generate(&private_key).collect();
     assert_eq!(
         starts[0].as_slice(),

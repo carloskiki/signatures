@@ -1,9 +1,8 @@
 use super::{Sha256, Sha512, Shake256, Shake512};
 use crate::{
-    Scheme,
+    Element,
     tests::{SignatureVector, check, patterned_bytes},
 };
-use digest::Output;
 
 struct TestVector<const N: usize> {
     layer: u32,
@@ -140,7 +139,7 @@ const SHAKE512: [TestVector<64>; 2] = [
 #[test]
 fn sha256() {
     for vector in &SHA256 {
-        let seed = Output::<<Sha256 as Scheme>::Digest>::from(vector.seed);
+        let seed = Element::<Sha256>::from(vector.seed);
         let mut scheme = Sha256::from(&seed);
         scheme.layer = vector.layer;
         scheme.tree = vector.tree;
@@ -152,7 +151,7 @@ fn sha256() {
 #[test]
 fn sha512() {
     for vector in &SHA512 {
-        let seed = Output::<<Sha512 as Scheme>::Digest>::from(vector.seed);
+        let seed = Element::<Sha512>::from(vector.seed);
         let mut scheme = Sha512::from(&seed);
         scheme.layer = vector.layer;
         scheme.tree = vector.tree;
@@ -164,7 +163,7 @@ fn sha512() {
 #[test]
 fn shake256() {
     for vector in &SHAKE256 {
-        let seed = Output::<<Shake256 as Scheme>::Digest>::from(vector.seed);
+        let seed = Element::<Shake256>::from(vector.seed);
         let mut scheme = Shake256::from(&seed);
         scheme.layer = vector.layer;
         scheme.tree = vector.tree;
@@ -176,7 +175,7 @@ fn shake256() {
 #[test]
 fn shake512() {
     for vector in &SHAKE512 {
-        let seed = Output::<<Shake512 as Scheme>::Digest>::from(vector.seed);
+        let seed = Element::<Shake512>::from(vector.seed);
         let mut scheme = Shake512::from(&seed);
         scheme.layer = vector.layer;
         scheme.tree = vector.tree;

@@ -1,10 +1,12 @@
-use crate::{Scheme, TruncateWrapper, rfc8391::Generic};
+use crate::{Element, Scheme, TruncateWrapper, rfc8391::Generic};
 use digest::{
     OutputSizeUser, XofFixedWrapper,
-    consts::{U3, U16, U24, U32},
-    typenum::Unsigned,
+    array::ArraySize,
+    consts::{U2, U3, U24, U32},
+    typenum::{Prod, Sum, Unsigned},
 };
 use sha2::Sha256;
+use std::ops::{Add, Mul};
 
 #[cfg(test)]
 mod tests;
@@ -19,36 +21,28 @@ impl<'a, D: OutputSizeUser> From<&'a digest::Output<D>> for Nist<'a, D> {
     }
 }
 
-impl<D: digest::Digest + OutputSizeUser> Scheme for Nist<'_, D> {
+impl<D: digest::Digest + OutputSizeUser> Scheme for Nist<'_, D>
+where
+    D::OutputSize: Mul<U2, Output: Add<U3, Output: ArraySize>>,
+{
     type Digest = D;
 
-    type W = U16;
-    type ChecksumDigits = U3;
+    const W: u32 = 4;
+    type SignatureLength = Sum<Prod<D::OutputSize, U2>, U3>;
 
-    fn chain(
-        &self,
-        chain_index: u32,
-        hash_index: u32,
-        element: &digest::Output<Self::Digest>,
-    ) -> digest::Output<Self::Digest> {
+    fn chain(&self, chain_index: u32, hash_index: u32, element: &Element<Self>) -> Element<Self> {
         self.0.chain(chain_index, hash_index, element)
     }
 
-    fn encode(message: &digest::Output<Self::Digest>) -> impl Iterator<Item = u32> {
+    fn encode(message: &Element<Self>) -> impl Iterator<Item = u32> {
         Generic::<D>::encode(message)
     }
 
-    fn compress(
-        &self,
-        elements: impl IntoIterator<Item = digest::Output<Self::Digest>>,
-    ) -> digest::Output<Self::Digest> {
+    fn compress(&self, elements: impl IntoIterator<Item = Element<Self>>) -> Element<Self> {
         self.0.compress(elements)
     }
 
-    fn generate(
-        &self,
-        key: &digest::Output<Self::Digest>,
-    ) -> impl Iterator<Item = digest::Output<Self::Digest>> {
+    fn generate(&self, key: &Element<Self>) -> impl Iterator<Item = Element<Self>> {
         const {
             assert!(
                 matches!(D::OutputSize::USIZE, 24 | 32),
@@ -56,7 +50,7 @@ impl<D: digest::Digest + OutputSizeUser> Scheme for Nist<'_, D> {
             )
         }
 
-        (0..D::OutputSize::USIZE * 2 + Self::ChecksumDigits::USIZE).map(move |chain_index| {
+        (0..Self::SignatureLength::USIZE).map(move |chain_index| {
             let mut digest = D::new();
 
             // PRFkeygen uses toByte(4, 4) for the 192-bit parameter sets and

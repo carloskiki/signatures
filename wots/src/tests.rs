@@ -1,5 +1,5 @@
-use crate::Scheme;
-use digest::{Digest, Output, typenum::Unsigned};
+use crate::{Element, Scheme};
+use digest::{Digest, typenum::Unsigned};
 
 pub(crate) struct SignatureVector<const N: usize> {
     pub private_key: [u8; N],
@@ -40,14 +40,14 @@ pub(crate) const fn bytes_from_hex<const N: usize>(value: &str) -> [u8; N] {
 pub(crate) fn check<S, const N: usize>(scheme: &S, vector: &SignatureVector<N>, len: usize)
 where
     S: Scheme,
-    Output<S::Digest>: From<[u8; N]>,
+    Element<S>: From<[u8; N]>,
 {
-    let private_key = Output::<S::Digest>::from(vector.private_key);
-    let message = Output::<S::Digest>::from(vector.message);
-    let public_key = Output::<S::Digest>::from(bytes_from_hex::<N>(vector.public_key));
+    let private_key = Element::<S>::from(vector.private_key);
+    let message = Element::<S>::from(vector.message);
+    let public_key = Element::<S>::from(bytes_from_hex::<N>(vector.public_key));
 
     assert_eq!(scheme.generate(&private_key).count(), len);
-    let signature: Vec<_> = scheme.sign(&private_key, &message).collect();
+    let signature: crate::Signature<S> = scheme.sign(&private_key, &message);
     assert_eq!(signature.len(), len);
     let mut digest = sha2::Sha256::new();
     for element in &signature {
@@ -58,26 +58,26 @@ where
         bytes_from_hex::<32>(vector.signature_hash)
     );
     assert_eq!(scheme.verifying_key(&private_key), public_key);
-    assert!(scheme.verify(&public_key, &message, signature.clone()));
+    assert!(scheme.verify(&public_key, &message, &signature));
 
     let mut changed_message = message.clone();
     changed_message[0] ^= 0x80;
-    assert!(!scheme.verify(&public_key, &changed_message, signature.clone()));
+    assert!(!scheme.verify(&public_key, &changed_message, &signature));
     for index in [0, len - 1] {
         let mut changed_signature = signature.clone();
         changed_signature[index][0] ^= 1;
-        assert!(!scheme.verify(&public_key, &message, changed_signature));
+        assert!(!scheme.verify(&public_key, &message, &changed_signature));
     }
-    assert!(!scheme.verify(&public_key, &message, signature[..len - 1].iter().cloned()));
+    assert!(crate::Signature::<S>::try_from_iter(signature[..len - 1].iter().cloned()).is_err());
 
     // Check coefficient order and checksum alignment for the vector and both
     // checksum extremes. These are encoding checks, not additional signatures.
     for message in [
         message,
-        Output::<S::Digest>::from([0; N]),
-        Output::<S::Digest>::from([0xff; N]),
+        Element::<S>::from([0; N]),
+        Element::<S>::from([0xff; N]),
     ] {
-        let bits_per_digit = S::W::U32.ilog2() as usize;
+        let bits_per_digit = S::W as usize;
         let bit_string: String = message.iter().map(|byte| format!("{byte:08b}")).collect();
         let expected: Vec<_> = bit_string
             .as_bytes()
@@ -87,15 +87,17 @@ where
                     .fold(0u32, |value, bit| value * 2 + u32::from(bit - b'0'))
             })
             .collect();
-        assert_eq!(len, expected.len() + S::ChecksumDigits::USIZE);
+        assert_eq!(len, S::SignatureLength::USIZE);
+        let checksum_digits = len - expected.len();
         let mut digits = S::encode(&message);
         for &digit in &expected {
             assert_eq!(digits.next(), Some(digit));
         }
-        let checksum: u32 = expected.iter().map(|digit| S::W::U32 - 1 - digit).sum();
+        let radix = 1 << S::W;
+        let checksum: u32 = expected.iter().map(|digit| radix - 1 - digit).sum();
         let mut decoded_checksum = 0;
-        for _ in 0..S::ChecksumDigits::USIZE {
-            decoded_checksum = decoded_checksum * S::W::U32 + digits.next().unwrap();
+        for _ in 0..checksum_digits {
+            decoded_checksum = decoded_checksum * radix + digits.next().unwrap();
         }
         assert_eq!(decoded_checksum, checksum);
         assert_eq!(digits.next(), None);

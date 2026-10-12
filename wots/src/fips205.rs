@@ -1,13 +1,14 @@
-use crate::TruncateWrapper;
+use crate::{Element, TruncateWrapper};
 use digest::{
-    Digest, ExtendableOutput, Output, XofFixedWrapper,
+    Digest, ExtendableOutput, XofFixedWrapper,
     array::ArraySize,
     block_api::{CoreProxy, UpdateCore},
     common::Block,
-    consts::{U3, U16, U32},
-    typenum::{Const, IsLessOrEqual, ToUInt, True, U, Unsigned},
+    consts::{U2, U3, U32},
+    typenum::{Const, IsLessOrEqual, Prod, Sum, ToUInt, True, U, Unsigned},
 };
 use sha2::{Sha256, Sha512};
+use std::ops::{Add, Mul};
 
 #[cfg(test)]
 mod tests;
@@ -168,38 +169,33 @@ macro_rules! impl_scheme {
         where
             Const<N>: ToUInt,
             U<N>: ArraySize<ArrayType<u8> = [u8; N]> + IsLessOrEqual<U32, Output = True>,
+            U<N>: Mul<U2, Output: Add<U3, Output: ArraySize>>,
         {
             type Digest = $digest;
 
-            type W = U16;
-            type ChecksumDigits = U3;
+            const W: u32 = 4;
+            type SignatureLength = Sum<Prod<U<N>, U2>, U3>;
 
             fn chain(
                 &self,
                 chain_index: u32,
                 hash_index: u32,
-                element: &Output<Self::Digest>,
-            ) -> Output<Self::Digest> {
+                element: &Element<Self>,
+            ) -> Element<Self> {
                 self.digest(WOTS_HASH, chain_index, hash_index, element.as_ref())
                     .into()
             }
 
-            fn encode(message: &Output<Self::Digest>) -> impl Iterator<Item = u32> {
-                crate::encode::<4>(message, Self::ChecksumDigits::USIZE)
+            fn encode(message: &Element<Self>) -> impl Iterator<Item = u32> {
+                crate::encode::<4>(message, 3)
             }
 
-            fn compress(
-                &self,
-                elements: impl IntoIterator<Item = Output<Self::Digest>>,
-            ) -> Output<Self::Digest> {
+            fn compress(&self, elements: impl IntoIterator<Item = Element<Self>>) -> Element<Self> {
                 self.compress_elements(elements).into()
             }
 
-            fn generate(
-                &self,
-                key: &Output<Self::Digest>,
-            ) -> impl Iterator<Item = Output<Self::Digest>> {
-                (0..(N * 2 + Self::ChecksumDigits::USIZE) as u32).map(move |chain_index| {
+            fn generate(&self, key: &Element<Self>) -> impl Iterator<Item = Element<Self>> {
+                (0..Self::SignatureLength::U32).map(move |chain_index| {
                     self.digest(WOTS_PRF, chain_index, 0, key.as_ref()).into()
                 })
             }
