@@ -81,19 +81,18 @@ pub trait Scheme: Sized {
     }
 
     /// Verify the signature of a pre-hashed message with a verifying key.
-    fn verify(
+    fn verifying_key_from_signature(
         &self,
-        key: &Element<Self>,
         message: &Element<Self>,
         signature: &Signature<Self>,
-    ) -> bool {
-        &self.compress(kernel::<Self>(
+    ) -> Element<Self> {
+        self.compress(kernel::<Self>(
             signature
                 .iter()
                 .cloned()
                 .zip(Self::encode(message).map(|digit| digit..(1 << Self::W) - 1)),
             self,
-        )) == key
+        ))
     }
 
     /// Compute the verifying key derived from a signing key.
@@ -104,6 +103,48 @@ pub trait Scheme: Sized {
             self,
         ))
     }
+}
+
+pub trait MerkleScheme: Scheme {
+    fn parent(
+        &self,
+        height: u8,
+        depth: u8,
+        index: u32,
+        node: &Element<Self>,
+        sibling: &Element<Self>,
+    ) -> (u32, Element<Self>);
+
+    fn leaf(&mut self, index: u32);
+
+    fn verifying_key_from_signature(
+        &self,
+        message: &Element<Self>,
+        signature: &Signature<Self>,
+        authentication_path: &[Element<Self>],
+        mut index: u32,
+    ) -> Element<Self> {
+        let path_len = u8::try_from(authentication_path.len())
+            .expect("authentication path length should not exceed u8::MAX");
+        let mut node = Scheme::verifying_key_from_signature(self, message, signature);
+
+        for (height, sibling) in authentication_path.iter().enumerate() {
+            let height = height as u8;
+            (index, node) = self.parent(height, path_len - 1 - height , index, &node, sibling);
+        }
+
+        node
+    }
+}
+
+pub trait MultiTreeScheme: MerkleScheme {
+    fn tree(&mut self, layer: u8, index: u64);
+}
+
+pub trait Storage<W: MerkleScheme> {
+    fn authentication_path(&mut self, scheme: &mut W) -> impl Iterator<Item = Element<W>>;
+
+    fn index(&self) -> u64;
 }
 
 /// Digest wrapper which truncates the output of `D` to `S` bytes.

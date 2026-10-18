@@ -1,4 +1,4 @@
-use crate::Element;
+use crate::{Element, MerkleScheme};
 use digest::{
     Digest, Output, OutputSizeUser, XofFixedWrapper,
     array::ArraySize,
@@ -52,7 +52,8 @@ impl<D: Digest> Generic<'_, D> {
         digest.update(self.tree.to_be_bytes());
         digest.update([0; 3]);
         digest.update([kind]);
-        digest.update(self.address.to_be_bytes());
+        // Hash tree addresses have a zero padding word instead of a leaf address.
+        digest.update(if kind == 2 { 0 } else { self.address }.to_be_bytes());
         digest.update(high_index.to_be_bytes());
         digest.update(low_index.to_be_bytes());
         digest.update([0; 3]);
@@ -75,7 +76,7 @@ impl<D: Digest + CoreProxy<Core: Clone>> CoreMemo<D> {
         digest.update(self.tree.to_be_bytes());
         digest.update([0; 3]);
         digest.update([kind]);
-        digest.update(self.address.to_be_bytes());
+        digest.update(if kind == 2 { 0 } else { self.address }.to_be_bytes());
         digest.update(high_index.to_be_bytes());
         digest.update(low_index.to_be_bytes());
         digest.update([0; 3]);
@@ -104,8 +105,73 @@ where
     }
 }
 
+impl<D: Digest> MerkleScheme for Generic<'_, D>
+where
+    D::OutputSize: Mul<U2, Output: Add<U3, Output: ArraySize>>,
+{
+    fn parent(
+        &self,
+        height: u8,
+        _: u8,
+        index: u32,
+        node: &Element<Self>,
+        sibling: &Element<Self>,
+    ) -> (u32, Element<Self>) {
+        let (left, right) = if index % 2 == 0 {
+            (node, sibling)
+        } else {
+            (sibling, node)
+        };
+        let index = index / 2;
+        (
+            index,
+            self.rand_hash(2, u32::from(height), index, left, right),
+        )
+    }
+
+    fn leaf(&mut self, index: u32) {
+        self.address = index;
+    }
+}
+
 macro_rules! impl_scheme {
     ([$($bounds:tt)*] $ty:ty) => {
+impl<$($bounds)*> $ty {
+    // RFC 8391, Algorithm 7, for L-tree (kind 1) and hash tree (kind 2) addresses.
+    fn rand_hash(
+        &self,
+        kind: u8,
+        height: u32,
+        index: u32,
+        left: &Output<D>,
+        right: &Output<D>,
+    ) -> Output<D> {
+        let key = self.prf(kind, height, index, 0);
+        let bm_0 = self.prf(kind, height, index, 1);
+        let bm_1 = self.prf(kind, height, index, 2);
+
+        let mut h = D::new();
+        let mut index = 0;
+        let mut prefix = Output::<D>::default();
+        prefix[D::OutputSize::USIZE - 1] = 1;
+        h.update(&prefix[D::OutputSize::USIZE - Generic::<D>::PREFIX_LEN..]);
+
+        h.update(&key);
+        h.update(bm_0.map(|x| {
+            let byte = x ^ left[index];
+            index += 1;
+            byte
+        }));
+        index = 0;
+        h.update(bm_1.map(|x| {
+            let byte = x ^ right[index];
+            index += 1;
+            byte
+        }));
+        h.finalize()
+    }
+}
+
 impl<$($bounds)*> crate::Scheme for $ty
 where
     D::OutputSize: Mul<U2, Output: Add<U3, Output: ArraySize>>,
@@ -146,32 +212,6 @@ where
         &self,
         elements: impl IntoIterator<Item = Element<Self>>,
     ) -> Element<Self> {
-        let rand_hash = |left: &[u8], right: &[u8], height: u32, index: u32| {
-            let key = self.prf(1, height, index, 0);
-            let bm_0 = self.prf(1, height, index, 1);
-            let bm_1 = self.prf(1, height, index, 2);
-
-            let mut h = D::new();
-            let mut index = 0;
-            let mut prefix = Output::<D>::default();
-            prefix[D::OutputSize::USIZE - 1] = 1;
-            h.update(&prefix[D::OutputSize::USIZE - Generic::<D>::PREFIX_LEN..]);
-
-            h.update(&key);
-            h.update(bm_0.map(|x| {
-                let byte = x ^ left[index];
-                index += 1;
-                byte
-            }));
-            index = 0;
-            h.update(bm_1.map(|x| {
-                let byte = x ^ right[index];
-                index += 1;
-                byte
-            }));
-            h.finalize()
-        };
-
         let mut layers: [_; 8] = std::array::from_fn(|_| Element::<Self>::default());
         let mut len = 0u32;
 
@@ -180,7 +220,7 @@ where
             let mut index = len;
 
             while index % 2 == 1 {
-                node = rand_hash(&layers[height as usize], &node, height, index / 2);
+                node = self.rand_hash(1, height, index / 2, &layers[height as usize], &node);
                 index /= 2;
                 height += 1;
             }
@@ -200,7 +240,7 @@ where
         for (height, layer) in layers.into_iter().enumerate().skip(first_height + 1) {
             index /= 2;
             if len & (1 << height) != 0 {
-                root = rand_hash(&layer, &root, height as u32, index / 2);
+                root = self.rand_hash(1, height as u32, index / 2, &layer, &root);
             }
         }
 
