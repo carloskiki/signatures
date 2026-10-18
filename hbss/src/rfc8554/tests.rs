@@ -231,17 +231,26 @@ where
     let public_key = Element::<Sha256<W>>::from(bytes_from_hex::<32>(vector.expected.public_key));
     let signature = scheme.sign(&private_key, &message);
     let changed_message = scheme.hash_message(&randomizer, b"LM-OTS changed message");
-    assert!(!scheme.verify(&public_key, &changed_message, &signature));
+    assert_ne!(
+        scheme.verifying_key_from_signature(&changed_message, &signature),
+        public_key
+    );
     let mut changed_randomizer = randomizer;
     changed_randomizer[0] ^= 1;
     let changed_message = scheme.hash_message(&changed_randomizer, vector.message);
-    assert!(!scheme.verify(&public_key, &changed_message, &signature));
+    assert_ne!(
+        scheme.verifying_key_from_signature(&changed_message, &signature),
+        public_key
+    );
 
     if let Some(root) = vector.lms_root {
         check_lms_root::<W>(&scheme, &public_key, root);
     }
     scheme.address ^= 1;
-    assert!(!scheme.verify(&public_key, &message, &signature));
+    assert_ne!(
+        scheme.verifying_key_from_signature(&message, &signature),
+        public_key
+    );
     scheme.address ^= 1;
     let mut changed_identifier = vector.identifier;
     changed_identifier[0] ^= 1;
@@ -249,7 +258,10 @@ where
         identifier: &changed_identifier,
         address: scheme.address,
     };
-    assert!(!changed_scheme.verify(&public_key, &message, &signature));
+    assert_ne!(
+        changed_scheme.verifying_key_from_signature(&message, &signature),
+        public_key
+    );
 }
 
 fn check_lms_root<const W: u32>(

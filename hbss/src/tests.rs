@@ -58,15 +58,24 @@ where
         bytes_from_hex::<32>(vector.signature_hash)
     );
     assert_eq!(scheme.verifying_key(&private_key), public_key);
-    assert!(scheme.verify(&public_key, &message, &signature));
+    assert_eq!(
+        scheme.verifying_key_from_signature(&message, &signature),
+        public_key
+    );
 
     let mut changed_message = message.clone();
     changed_message[0] ^= 0x80;
-    assert!(!scheme.verify(&public_key, &changed_message, &signature));
+    assert_ne!(
+        scheme.verifying_key_from_signature(&changed_message, &signature),
+        public_key
+    );
     for index in [0, len - 1] {
         let mut changed_signature = signature.clone();
         changed_signature[index][0] ^= 1;
-        assert!(!scheme.verify(&public_key, &message, &changed_signature));
+        assert_ne!(
+            scheme.verifying_key_from_signature(&message, &changed_signature),
+            public_key
+        );
     }
     assert!(crate::Signature::<S>::try_from_iter(signature[..len - 1].iter().cloned()).is_err());
 

@@ -32,6 +32,8 @@ pub mod sp800_208;
 #[cfg(feature = "fips205")]
 pub mod fips205;
 
+pub mod storage;
+
 #[cfg(all(
     test,
     any(feature = "rfc8391", feature = "rfc8554", feature = "fips205")
@@ -130,7 +132,7 @@ pub trait MerkleScheme: Scheme {
 
         for (height, sibling) in authentication_path.iter().enumerate() {
             let height = height as u8;
-            (index, node) = self.parent(height, path_len - 1 - height , index, &node, sibling);
+            (index, node) = self.parent(height, path_len - 1 - height, index, &node, sibling);
         }
 
         node
@@ -142,7 +144,13 @@ pub trait MultiTreeScheme: MerkleScheme {
 }
 
 pub trait Storage<W: MerkleScheme> {
-    fn authentication_path(&mut self, scheme: &mut W) -> impl Iterator<Item = Element<W>>;
+    fn initialize(scheme: &mut W, key: &Element<W>) -> Self;
+
+    fn authentication_path(
+        &mut self,
+        scheme: &mut W,
+        key: &Element<W>,
+    ) -> impl Iterator<Item = Element<W>>;
 
     fn index(&self) -> u64;
 }
