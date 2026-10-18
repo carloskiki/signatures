@@ -105,7 +105,9 @@ where
     }
 }
 
-impl<D: Digest> MerkleScheme for Generic<'_, D>
+macro_rules! impl_scheme {
+    ([$($bounds:tt)*] $ty:ty) => {
+impl<$($bounds)*> MerkleScheme for $ty
 where
     D::OutputSize: Mul<U2, Output: Add<U3, Output: ArraySize>>,
 {
@@ -117,7 +119,7 @@ where
         node: &Element<Self>,
         sibling: &Element<Self>,
     ) -> (u32, Element<Self>) {
-        let (left, right) = if index % 2 == 0 {
+        let (left, right) = if index.is_multiple_of(2) {
             (node, sibling)
         } else {
             (sibling, node)
@@ -134,8 +136,6 @@ where
     }
 }
 
-macro_rules! impl_scheme {
-    ([$($bounds:tt)*] $ty:ty) => {
 impl<$($bounds)*> $ty {
     // RFC 8391, Algorithm 7, for L-tree (kind 1) and hash tree (kind 2) addresses.
     fn rand_hash(
