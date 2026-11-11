@@ -1,15 +1,24 @@
 #![allow(non_camel_case_types)]
 
 use crate::wots::{Element, MerkleScheme, MessageDigest, Scheme};
-use core::marker::PhantomData;
-use core::ops::{Add, Mul, Sub};
-use digest::common::AlgorithmName;
-use digest::{
-    Digest, Output, OutputSizeUser, XofFixedWrapper,
-    array::{Array, ArraySize},
-    consts::{U1, U2, U3, U4, U5, U6, U8, U10, U12, U16, U20, U32, U64},
-    typenum::{IsLessOrEqual, Len, Length, Prod, Sum, True, Unsigned},
+use core::{
+    marker::PhantomData,
+    ops::{Add, Mul, Sub},
 };
+use sha2::digest::{
+    array::{Array, ArraySize},
+    common::AlgorithmName,
+    const_oid::{AssociatedOid, ObjectIdentifier},
+    consts::{U1, U10, U12, U16, U2, U20, U3, U32, U4, U5, U6, U64, U8},
+    typenum::{IsLessOrEqual, Len, Length, Prod, Sum, True, Unsigned},
+    Digest, Output, OutputSizeUser, XofFixedWrapper,
+};
+
+#[cfg(feature = "spki")]
+use crate::VerifyingKey;
+
+#[cfg(all(feature = "spki", feature = "alloc"))]
+use spki::der::{self, Writer};
 
 // #[cfg(test)]
 // mod tests;
@@ -251,7 +260,7 @@ where
 {
     fn message_digest(
         &self,
-        message: &[u8],
+        message: &[&[u8]],
         randomizer: &Element<Self>,
         root: &Element<Self>,
     ) -> Element<Self> {
@@ -267,9 +276,19 @@ where
         let index = self.index.to_be_bytes();
         encoded_index[D::OutputSize::USIZE - index.len()..].copy_from_slice(&index);
         digest.update(encoded_index);
-        digest.update(message);
+        for part in message {
+            digest.update(part);
+        }
         digest.finalize()
     }
+}
+
+impl<D: OutputSizeUser, H, L: Unsigned> AssociatedOid for Generic<D, H, L> {
+    const OID: ObjectIdentifier = if L::USIZE == 1 {
+        ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.6.34")
+    } else {
+        ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.6.35")
+    };
 }
 
 macro_rules! impl_algorithm_name {

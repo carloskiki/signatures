@@ -16,30 +16,17 @@ keywords = ["xmss", "signature", "crypto", "cryptography", "rfc8391"]
 rust-version = "1.87"
 
 [features]
-default = []
-serde = ["dep:serdect"]
-pkcs8 = ["dep:pkcs8", "dep:spki", "dep:der"]
+spki = ["dep:spki", "hbss/spki"]
+alloc = ["hbss/alloc", "spki?/alloc"]
 
 [dependencies]
-const-oid = "0.10"
-der = { version = "0.8", optional = true, default-features = false, features = [
-    "alloc",
-] }
-digest = "0.11"
-hybrid-array = { version = "0.4", features = ["zeroize"] }
-pkcs8 = { version = "0.11", optional = true, default-features = false, features = [
-    "alloc",
-] }
-rand = "0.10"
-sha2 = "0.11"
+hbss = { path = "../hbss" }
+hybrid-array = { version = "0.4", features = ["zerocopy"] }
+sha2 = { version = "0.11", features = ["zeroize", "oid"] }
 shake = "0.1"
-serdect = { version = "0.4", features = ["alloc"], optional = true }
-signature = "3"
-spki = { version = "0.8", optional = true, default-features = false, features = [
-    "alloc",
-] }
-subtle = "2.6"
-hbss = { path = "../hbss", features = ["rfc8391"] }
+signature = { version = "3", features = ["rand_core"] }
+spki = { version = "0.8", optional = true, default-features = false }
+zerocopy = { version = "0.8.63", features = ["derive"] }
 zeroize = { version = "1", features = ["zeroize_derive"] }
 
 [dev-dependencies]
