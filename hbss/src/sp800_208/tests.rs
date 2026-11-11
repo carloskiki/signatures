@@ -1,9 +1,14 @@
-use super::{Sha2_192, Sha2_256, Shake256_192, Shake256_256};
+use digest::consts::{U1, U10};
+type Sha2_192 = super::Sha2_192<U10, U1>;
+type Sha2_256 = super::Sha2_256<U10, U1>;
+type Shake256_192 = super::Shake256_192<U10, U1>;
+type Shake256_256 = super::Shake256_256<U10, U1>;
 use crate::{
-    Element, Scheme,
     tests::{SignatureVector, bytes_from_hex, check, patterned_bytes},
+    wots::{Element, Scheme},
 };
 use digest::typenum::Unsigned;
+use std::vec::Vec;
 
 struct TestVector<const N: usize> {
     layer: u32,

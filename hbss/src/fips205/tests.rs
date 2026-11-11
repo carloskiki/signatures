@@ -1,9 +1,12 @@
-use super::{Sha2, Shake};
+use digest::consts::{U1, U8};
+type Sha2<const N: usize> = super::Sha2<N, U8, U1>;
+type Shake<const N: usize> = super::Shake<N, U8, U1>;
 use crate::{
-    Element, Scheme,
     tests::{SignatureVector, bytes_from_hex, check, patterned_bytes},
+    wots::{Element, Scheme},
 };
 use digest::typenum::Unsigned;
+use std::vec::Vec;
 
 struct TestVector<const N: usize> {
     layer: u8,
@@ -220,7 +223,7 @@ const SHAKE_32: [TestVector<32>; 2] = [
 fn sha2_16() {
     for vector in &SHA2_16 {
         let mut scheme = Sha2::<16>::from(&vector.seed);
-        scheme.layer = vector.layer;
+        scheme.layer = u32::from(vector.layer);
         scheme.tree = vector.tree;
         scheme.address = vector.address;
         test_vector(scheme, vector);
@@ -242,7 +245,7 @@ fn shake_16() {
 fn sha2_24() {
     for vector in &SHA2_24 {
         let mut scheme = Sha2::<24>::from(&vector.seed);
-        scheme.layer = vector.layer;
+        scheme.layer = u32::from(vector.layer);
         scheme.tree = vector.tree;
         scheme.address = vector.address;
         test_vector(scheme, vector);
@@ -264,7 +267,7 @@ fn shake_24() {
 fn sha2_32() {
     for vector in &SHA2_32 {
         let mut scheme = Sha2::<32>::from(&vector.seed);
-        scheme.layer = vector.layer;
+        scheme.layer = u32::from(vector.layer);
         scheme.tree = vector.tree;
         scheme.address = vector.address;
         test_vector(scheme, vector);

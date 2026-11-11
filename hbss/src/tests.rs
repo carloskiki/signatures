@@ -1,5 +1,6 @@
-use crate::{Element, Scheme};
+use crate::wots::{Element, Scheme, Signature};
 use digest::{Digest, typenum::Unsigned};
+use std::{format, string::String, vec::Vec};
 
 pub(crate) struct SignatureVector<const N: usize> {
     pub private_key: [u8; N],
@@ -47,7 +48,7 @@ where
     let public_key = Element::<S>::from(bytes_from_hex::<N>(vector.public_key));
 
     assert_eq!(scheme.generate(&private_key).count(), len);
-    let signature: crate::Signature<S> = scheme.sign(&private_key, &message);
+    let signature: Signature<S> = scheme.sign(&private_key, &message);
     assert_eq!(signature.len(), len);
     let mut digest = sha2::Sha256::new();
     for element in &signature {
@@ -77,7 +78,7 @@ where
             public_key
         );
     }
-    assert!(crate::Signature::<S>::try_from_iter(signature[..len - 1].iter().cloned()).is_err());
+    assert!(Signature::<S>::try_from_iter(signature[..len - 1].iter().cloned()).is_err());
 
     // Check coefficient order and checksum alignment for the vector and both
     // checksum extremes. These are encoding checks, not additional signatures.

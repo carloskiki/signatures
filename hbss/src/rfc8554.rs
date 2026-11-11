@@ -4,7 +4,7 @@
 //! [`Sha256::hash_message`]. Signatures contain the chain elements y, and public
 //! keys contain K; typecodes, the randomizer C, and LMS/HSS framing are external.
 
-use crate::Element;
+use crate::wots::{Element, Scheme};
 use digest::{
     Digest, Output,
     consts::{U34, U67, U133, U265},
@@ -18,26 +18,24 @@ const D_PBLC: u16 = 0x8080;
 const D_MESG: u16 = 0x8181;
 
 /// LMOTS_SHA256_N32 with RFC parameter `W` bits per digit (1, 2, 4, or 8).
-/// [`crate::Scheme::W`] gives the number of bits per digit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Sha256<'a, const W: u32 = 4> {
-    /// LMS key identifier I.
-    pub identifier: &'a [u8; 16],
+/// [`Scheme::W`] gives the number of bits per digit.
+#[derive(Clone)]
+pub struct Sha256<const W: u32 = 4> {
+    digest: sha2::Sha256,
     /// LMS leaf number q.
     pub address: u32,
 }
 
-impl<'a, const W: u32> From<&'a [u8; 16]> for Sha256<'a, W> {
-    fn from(identifier: &'a [u8; 16]) -> Self {
+impl<const W: u32> From<&[u8; 16]> for Sha256<W> {
+    fn from(identifier: &[u8; 16]) -> Self {
         const { assert!(matches!(W, 1 | 2 | 4 | 8), "Invalid W parameter") };
-        Self {
-            identifier,
-            address: 0,
-        }
+        let mut digest = sha2::Sha256::new();
+        digest.update(identifier);
+        Self { digest, address: 0 }
     }
 }
 
-impl<const W: u32> Sha256<'_, W> {
+impl<const W: u32> Sha256<W> {
     // Number of chains p from RFC 8554, Table 1.
     const LEN: u16 = match W {
         1 => 265,
@@ -48,8 +46,7 @@ impl<const W: u32> Sha256<'_, W> {
     };
 
     fn digest_state(&self) -> sha2::Sha256 {
-        let mut digest = sha2::Sha256::new();
-        digest.update(self.identifier);
+        let mut digest = self.digest.clone();
         digest.update(self.address.to_be_bytes());
         digest
     }
@@ -85,8 +82,9 @@ impl<const W: u32> Sha256<'_, W> {
 
 macro_rules! impl_scheme {
     ($log_w:literal, $length:ty) => {
-        impl crate::Scheme for Sha256<'_, $log_w> {
+        impl Scheme for Sha256<$log_w> {
             type Digest = sha2::Sha256;
+            type Seed = [u8; 16];
             const W: u32 = $log_w;
             type SignatureLength = $length;
 
@@ -104,7 +102,7 @@ macro_rules! impl_scheme {
             }
 
             fn encode(message: &Element<Self>) -> impl Iterator<Item = u32> {
-                crate::encode::<$log_w>(message, Self::SignatureLength::USIZE - 256 / $log_w)
+                crate::wots::encode::<$log_w>(message, Self::SignatureLength::USIZE - 256 / $log_w)
             }
 
             fn compress(&self, elements: impl IntoIterator<Item = Element<Self>>) -> Element<Self> {

@@ -1,9 +1,10 @@
 use super::Sha256;
 use crate::{
-    Element, Scheme,
     tests::{SignatureVector, bytes_from_hex, check, patterned_bytes},
+    wots::{Element, Scheme},
 };
 use digest::{Digest, Output};
+use std::vec::Vec;
 
 struct TestVector {
     identifier: [u8; 16],
@@ -209,9 +210,9 @@ fn sha256_w8() {
     }
 }
 
-fn test_vector<const W: u32>(mut scheme: Sha256<'_, W>, vector: &TestVector)
+fn test_vector<const W: u32>(mut scheme: Sha256<W>, vector: &TestVector)
 where
-    for<'a> Sha256<'a, W>: Scheme<Digest = sha2::Sha256>,
+    Sha256<W>: Scheme<Digest = sha2::Sha256, Seed = [u8; 16]>,
 {
     let len = usize::from(Sha256::<W>::LEN);
     check::<Sha256<W>, 32>(&scheme, &vector.expected, len);
@@ -244,7 +245,7 @@ where
     );
 
     if let Some(root) = vector.lms_root {
-        check_lms_root::<W>(&scheme, &public_key, root);
+        check_lms_root::<W>(&scheme, &vector.identifier, &public_key, root);
     }
     scheme.address ^= 1;
     assert_ne!(
@@ -254,10 +255,8 @@ where
     scheme.address ^= 1;
     let mut changed_identifier = vector.identifier;
     changed_identifier[0] ^= 1;
-    let changed_scheme = Sha256::<W> {
-        identifier: &changed_identifier,
-        address: scheme.address,
-    };
+    let mut changed_scheme = Sha256::<W>::from(&changed_identifier);
+    changed_scheme.address = scheme.address;
     assert_ne!(
         changed_scheme.verifying_key_from_signature(&message, &signature),
         public_key
@@ -265,13 +264,13 @@ where
 }
 
 fn check_lms_root<const W: u32>(
-    scheme: &Sha256<'_, W>,
+    scheme: &Sha256<W>,
+    identifier: &[u8; 16],
     public_key: &Output<sha2::Sha256>,
     root: &str,
 ) {
     // Authenticate K against the published LMS root using the RFC's path.
     // https://www.rfc-editor.org/rfc/rfc8554.html#appendix-F
-    let identifier = scheme.identifier;
     let mut index = 1024 + scheme.address;
     let mut digest = sha2::Sha256::new();
     digest.update(identifier);

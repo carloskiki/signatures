@@ -1,7 +1,11 @@
-use super::{Sha256, Sha512, Shake256, Shake512};
+use digest::consts::{U1, U10};
+type Sha256 = super::Sha256<U10, U1>;
+type Sha512 = super::Sha512<U10, U1>;
+type Shake256 = super::Shake256<U10, U1>;
+type Shake512 = super::Shake512<U10, U1>;
 use crate::{
-    Element,
     tests::{SignatureVector, check, patterned_bytes},
+    wots::Element,
 };
 
 struct TestVector<const N: usize> {
