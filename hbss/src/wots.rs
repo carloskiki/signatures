@@ -12,29 +12,32 @@ use core::{
     cmp::Ordering,
     fmt::Debug,
     hash::{Hash, Hasher},
-    ops::Mul,
+    ops::{Mul, Sub},
 };
 
 use digest::{
     Digest, Output,
     array::{Array, ArraySize},
-    consts::U64,
+    consts::{U1, U64},
     typenum::{IsLessOrEqual, True, Unsigned},
 };
 
 #[cfg(feature = "spki")]
+use crate::Spki;
+
+#[cfg(feature = "spki")]
 use spki::{
     AlgorithmIdentifier, AssociatedAlgorithmIdentifier, Error as KeyError, Result as KeyResult,
-    SignatureAlgorithmIdentifier, SubjectPublicKeyInfoRef,
+    SubjectPublicKeyInfoRef,
     der::{self, EncodeValue, Tagged, Writer},
 };
 
 #[cfg(all(feature = "spki", feature = "alloc"))]
 use {
-    alloc::vec::Vec,
+    alloc::vec,
     spki::{
-        Document, DynAssociatedAlgorithmIdentifier, EncodePublicKey, SubjectPublicKeyInfo,
-        der::asn1::BitStringRef,
+        Document, DynAssociatedAlgorithmIdentifier, EncodePublicKey,
+        der::{Encode, FixedTag, Header, Length, SliceWriter, Tag},
     },
 };
 
@@ -74,14 +77,6 @@ pub trait Scheme: Sized + for<'a> From<&'a Self::Seed> {
     /// Generates elements from a key. The generated elements are used as the first elements of each
     /// chain.
     fn generate(&self, key: &Element<Self>) -> impl Iterator<Item = Element<Self>>;
-
-    /// Writes the scheme-specific public key encoding used by SPKI.
-    #[cfg(all(feature = "spki", feature = "alloc"))]
-    fn encode_key(key: &VerifyingKey<Self>, writer: &mut impl Writer) -> der::Result<()>;
-
-    /// Decodes a scheme-specific public key, returning `None` for malformed input.
-    #[cfg(feature = "spki")]
-    fn decode_key(bytes: &[u8]) -> Option<VerifyingKey<Self>>;
 
     /// Sign a pre-hashed message with a signing key.
     fn sign(&self, key: &Element<Self>, message: &Element<Self>) -> Signature<Self> {
@@ -123,7 +118,7 @@ pub trait MerkleScheme: Scheme {
     /// must fit in the 64-bit signature index.
     type Height: ArraySize + Mul<Self::Layers, Output: IsLessOrEqual<U64, Output = True>>;
     /// The number of layers in the scheme.
-    type Layers: ArraySize;
+    type Layers: ArraySize + Sub<U1, Output: ArraySize>;
 
     /// Set the current layer of the scheme.
     ///
@@ -303,15 +298,7 @@ impl<S: Scheme + AssociatedAlgorithmIdentifier> AssociatedAlgorithmIdentifier fo
 }
 
 #[cfg(feature = "spki")]
-impl<S: Scheme + AssociatedAlgorithmIdentifier> SignatureAlgorithmIdentifier for VerifyingKey<S> {
-    type Params = S::Params;
-
-    const SIGNATURE_ALGORITHM_IDENTIFIER: AlgorithmIdentifier<Self::Params> =
-        S::ALGORITHM_IDENTIFIER;
-}
-
-#[cfg(feature = "spki")]
-impl<S: Scheme + AssociatedAlgorithmIdentifier> TryFrom<SubjectPublicKeyInfoRef<'_>>
+impl<S: Spki + AssociatedAlgorithmIdentifier> TryFrom<SubjectPublicKeyInfoRef<'_>>
     for VerifyingKey<S>
 {
     type Error = KeyError;
@@ -326,12 +313,9 @@ impl<S: Scheme + AssociatedAlgorithmIdentifier> TryFrom<SubjectPublicKeyInfoRef<
             }
         }
 
-        info.algorithm
-            .assert_algorithm_oid(S::ALGORITHM_IDENTIFIER.oid)?;
-        match (
-            S::ALGORITHM_IDENTIFIER.parameters,
-            info.algorithm.parameters,
-        ) {
+        let expected = S::ALGORITHM_IDENTIFIER;
+        info.algorithm.assert_algorithm_oid(expected.oid)?;
+        match (expected.parameters, info.algorithm.parameters) {
             (None, None) => {}
             (Some(expected), Some(actual)) if expected.tag() == actual.tag() => {
                 let mut writer = ParameterWriter(actual.value());
@@ -345,32 +329,39 @@ impl<S: Scheme + AssociatedAlgorithmIdentifier> TryFrom<SubjectPublicKeyInfoRef<
             _ => return Err(KeyError::KeyMalformed),
         }
 
-        let bytes = info
-            .subject_public_key
-            .as_bytes()
-            .ok_or(KeyError::KeyMalformed)?;
-        S::decode_key(bytes).ok_or(KeyError::KeyMalformed)
+        S::decode_key(info.subject_public_key).ok_or(KeyError::KeyMalformed)
     }
 }
 
 #[cfg(all(feature = "spki", feature = "alloc"))]
-impl<S: Scheme + AssociatedAlgorithmIdentifier> EncodePublicKey for VerifyingKey<S> {
+impl<S: Spki> FixedTag for VerifyingKey<S> {
+    const TAG: Tag = Tag::BitString;
+}
+
+#[cfg(all(feature = "spki", feature = "alloc"))]
+impl<S: Spki> EncodeValue for VerifyingKey<S> {
+    fn value_len(&self) -> der::Result<Length> {
+        S::key_len(self) + Length::ONE
+    }
+
+    fn encode_value(&self, writer: &mut impl Writer) -> der::Result<()> {
+        writer.write_byte(0)?;
+        S::encode_key(self, writer)
+    }
+}
+
+#[cfg(all(feature = "spki", feature = "alloc"))]
+impl<S: Spki + AssociatedAlgorithmIdentifier> EncodePublicKey for VerifyingKey<S> {
     fn to_public_key_der(&self) -> KeyResult<Document> {
-        struct KeyWriter(Vec<u8>);
-
-        impl Writer for KeyWriter {
-            fn write(&mut self, bytes: &[u8]) -> der::Result<()> {
-                self.0.extend_from_slice(bytes);
-                Ok(())
-            }
-        }
-
-        let mut writer = KeyWriter(Vec::new());
-        S::encode_key(self, &mut writer)?;
-        SubjectPublicKeyInfo {
-            algorithm: self.algorithm_identifier()?,
-            subject_public_key: BitStringRef::new(0, &writer.0)?,
-        }
-        .try_into()
+        let algorithm = self.algorithm_identifier()?;
+        let value_len = (algorithm.encoded_len()? + self.encoded_len()?)?;
+        let mut bytes = vec![0; usize::try_from(value_len.for_tlv(Tag::Sequence)?)?];
+        let mut writer = SliceWriter::new(&mut bytes);
+        Header::new(Tag::Sequence, value_len).encode(&mut writer)?;
+        algorithm.encode(&mut writer)?;
+        self.encode(&mut writer)?;
+        let written = writer.finish()?.len();
+        bytes.truncate(written);
+        Ok(Document::try_from(bytes)?)
     }
 }

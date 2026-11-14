@@ -3,7 +3,7 @@
 //! Hash-based signature scheme utilities.
 //!
 //! This crate provides low-level traits meant as building blocks for hash-based signature schemes.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "spki", feature = "alloc"))]
 extern crate alloc;
 
 #[cfg(test)]
@@ -14,6 +14,15 @@ use digest::{
     array::ArraySize,
     typenum::{IsLessOrEqual, True},
 };
+
+#[cfg(feature = "spki")]
+use crate::wots::{Scheme, VerifyingKey};
+
+#[cfg(feature = "spki")]
+use spki::der::asn1::BitStringRef;
+
+#[cfg(all(feature = "spki", feature = "alloc"))]
+use spki::der::{self, Length, Writer};
 
 pub mod wots;
 
@@ -31,6 +40,21 @@ pub mod sp800_208;
 pub mod fips205;
 
 pub mod storage;
+
+/// SPKI encoding and decoding for a WOTS scheme.
+#[cfg(feature = "spki")]
+pub trait Spki: Scheme {
+    /// Returns the byte length of the scheme-specific public key encoding.
+    #[cfg(feature = "alloc")]
+    fn key_len(key: &VerifyingKey<Self>) -> Length;
+
+    /// Writes the scheme-specific public key encoding used by SPKI.
+    #[cfg(feature = "alloc")]
+    fn encode_key(key: &VerifyingKey<Self>, writer: &mut impl Writer) -> der::Result<()>;
+
+    /// Decodes a scheme-specific public key bit string, returning `None` for malformed input.
+    fn decode_key(key: BitStringRef<'_>) -> Option<VerifyingKey<Self>>;
+}
 
 #[cfg(all(
     test,

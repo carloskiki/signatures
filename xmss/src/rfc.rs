@@ -1,31 +1,41 @@
 #![allow(non_camel_case_types)]
 
-use crate::wots::{Element, MerkleScheme, MessageDigest, Scheme};
+use crate::{
+    IndexSize,
+    wots::{Element, MerkleScheme, MessageDigest, Scheme},
+};
 use core::{
     marker::PhantomData,
-    ops::{Add, Mul, Sub},
+    ops::{Add, Div, Mul, Sub},
 };
 use sha2::digest::{
+    Digest, Output, OutputSizeUser, XofFixedWrapper,
     array::{Array, ArraySize},
     common::AlgorithmName,
     const_oid::{AssociatedOid, ObjectIdentifier},
-    consts::{U1, U10, U12, U16, U2, U20, U3, U32, U4, U5, U6, U64, U8},
-    typenum::{IsLessOrEqual, Len, Length, Prod, Sum, True, Unsigned},
-    Digest, Output, OutputSizeUser, XofFixedWrapper,
+    consts::{U1, U2, U3, U4, U5, U6, U7, U8, U10, U12, U16, U20, U32, U64},
+    typenum::{
+        Eq as TypeEq, IsEqual, IsLessOrEqual, IsNotEqual, Len, Length, NotEq, Prod, Quot, Sum,
+        True, Unsigned,
+    },
 };
 
 #[cfg(feature = "spki")]
-use crate::VerifyingKey;
+use hbss::Spki;
+
+#[cfg(feature = "spki")]
+use spki::{
+    AlgorithmIdentifier, AssociatedAlgorithmIdentifier,
+    der::asn1::{AnyRef, BitStringRef},
+};
 
 #[cfg(all(feature = "spki", feature = "alloc"))]
-use spki::der::{self, Writer};
-
-// #[cfg(test)]
-// mod tests;
+use spki::der::{self, Length as DerLength, Writer};
 
 /// RFC 8391 implementation with Merkle height `H` and `L` hypertree layers.
 ///
-/// This works for any hash
+/// This is a generic implementation viable for any digest `D` and any hypertree parameters `H` and
+/// `L`. See the type aliases within this module for RFC 8391 compliant parameter sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Generic<D: OutputSizeUser, H, L> {
     /// The full signature index, shared by all hypertree layers.
@@ -46,6 +56,7 @@ impl<D: OutputSizeUser, H, L> Generic<D, H, L> {
 }
 
 impl<D: Digest, H, L> From<&Output<D>> for Generic<D, H, L> {
+    // RFC 8391, Section 5.1 (PRF initialization).
     fn from(seed: &Output<D>) -> Self {
         let mut digest = D::new();
         let mut prefix = Output::<D>::default();
@@ -62,6 +73,7 @@ impl<D: Digest, H, L> From<&Output<D>> for Generic<D, H, L> {
 }
 
 impl<D: Digest + Clone, H: Unsigned, L> Generic<D, H, L> {
+    // RFC 8391, Sections 2.5 and 5.1 (addressed PRF).
     fn prf(&self, kind: u8, high_index: u32, low_index: u32, bit_mask: u8) -> Output<D> {
         let index = self.index >> (usize::from(self.layer) * H::USIZE);
         let tree = index >> H::USIZE;
@@ -93,20 +105,24 @@ where
     type Height = H;
     type Layers = L;
 
+    // RFC 8391, Section 2.5 (layer address).
     fn layer(&mut self, layer: u8) {
         self.layer = layer;
     }
 
+    // RFC 8391, Sections 2.5 and 4.2.4 (OTS address selection).
     fn leaf(&mut self, leaf: u32) {
         let shift = usize::from(self.layer) * H::USIZE;
         let mask = ((1u64 << H::USIZE) - 1) << shift;
         self.index = (self.index & !mask) | (u64::from(leaf) << shift);
     }
 
+    // RFC 8391, Section 4.1.3 (private-key index).
     fn index(&mut self) -> &mut u64 {
         &mut self.index
     }
 
+    // RFC 8391, Section 4.1.10, Algorithm 13 (parent reconstruction).
     fn parent(
         &self,
         height: u8,
@@ -128,7 +144,8 @@ where
 }
 
 impl<D: Digest + Clone, H: Unsigned, L> Generic<D, H, L> {
-    // RFC 8391, Algorithm 7, for L-tree (kind 1) and hash tree (kind 2) addresses.
+    // RFC 8391, Section 4.1.4, Algorithm 7 (RAND_HASH).
+    // Uses L-tree (kind 1) and hash tree (kind 2) addresses.
     fn rand_hash(
         &self,
         kind: u8,
@@ -174,6 +191,7 @@ where
     const W: u32 = 4;
     type SignatureLength = Sum<Prod<D::OutputSize, U2>, U3>;
 
+    // RFC 8391, Section 3.1.2, Algorithm 2 (single chain step).
     fn chain(&self, chain_index: u32, hash_index: u32, element: &Element<Self>) -> Element<Self> {
         let key = self.prf(0, chain_index, hash_index, 0);
         let bm = self.prf(0, chain_index, hash_index, 1);
@@ -192,10 +210,12 @@ where
         digest.finalize()
     }
 
+    // RFC 8391, Sections 2.6 and 3.1.5 (digits and checksum).
     fn encode(message: &Element<Self>) -> impl Iterator<Item = u32> {
         crate::wots::encode::<4>(message, 3)
     }
 
+    // RFC 8391, Section 4.1.5, Algorithm 8 (ltree).
     fn compress(&self, elements: impl IntoIterator<Item = Element<Self>>) -> Element<Self> {
         let mut layers = Array::<Element<Self>, Length<Self::SignatureLength>>::default();
         let mut len = 0u32;
@@ -236,6 +256,7 @@ where
         root
     }
 
+    // RFC 8391, Section 3.1.7 (WOTS+ secret-element generation).
     fn generate(&self, key: &Element<Self>) -> impl Iterator<Item = Element<Self>> {
         (0..Self::SignatureLength::U32).map(move |i| {
             let mut digest = D::new();
@@ -258,13 +279,14 @@ where
     Sum<Prod<D::OutputSize, U2>, U3>: Len<Output: ArraySize>,
     H: Unsigned + IsLessOrEqual<U32, Output = True>,
 {
+    // RFC 8391, Sections 4.1.9, 4.2.4 and 5.1 (H_msg).
+    // Algorithms 12 and 16 hash R || root || toByte(index, n) || M.
     fn message_digest(
         &self,
         message: &[&[u8]],
         randomizer: &Element<Self>,
         root: &Element<Self>,
     ) -> Element<Self> {
-        // RFC 8391, Algorithms 12 and 16: H_msg(R || root || toByte(index, n), M).
         let mut digest = D::new();
         let mut prefix = Output::<D>::default();
         prefix[D::OutputSize::USIZE - 1] = 2;
@@ -291,9 +313,91 @@ impl<D: OutputSizeUser, H, L: Unsigned> AssociatedOid for Generic<D, H, L> {
     };
 }
 
-macro_rules! impl_algorithm_name {
-    ($hash:ty, $family:literal) => {
+#[cfg(feature = "spki")]
+impl<D: OutputSizeUser, H, L: Unsigned> AssociatedAlgorithmIdentifier for Generic<D, H, L> {
+    type Params = AnyRef<'static>;
+
+    const ALGORITHM_IDENTIFIER: AlgorithmIdentifier<Self::Params> = AlgorithmIdentifier {
+        oid: Self::OID,
+        parameters: None,
+    };
+}
+
+// The equality bits select the fixed XMSS width or the rounded-up XMSSMT width.
+type XmssMtIndexSize<H, L> = Prod<Quot<Sum<Prod<H, L>, U7>, U8>, NotEq<L, U1>>;
+
+#[cfg(feature = "spki")]
+// RFC 8391, Appendices B.1 and C.1 (parameter identifiers).
+const fn parameter_id(height: u64, layers: u64, xmss_base: u32, xmssmt_base: u32) -> u32 {
+    match (height, layers) {
+        (10, 1) => xmss_base + 1,
+        (16, 1) => xmss_base + 2,
+        (20, 1) => xmss_base + 3,
+        (10, 2) => xmssmt_base + 1,
+        (5, 4) => xmssmt_base + 2,
+        (20, 2) => xmssmt_base + 3,
+        (10, 4) => xmssmt_base + 4,
+        (5, 8) => xmssmt_base + 5,
+        (20, 3) => xmssmt_base + 6,
+        (10, 6) => xmssmt_base + 7,
+        (5, 12) => xmssmt_base + 8,
+        _ => panic!("unsupported XMSS parameter set for SPKI"),
+    }
+}
+
+macro_rules! impl_parameters {
+    ($hash:ty, $family:literal, $xmss_base:expr, $xmssmt_base:expr) => {
+        impl<H, L> IndexSize for Generic<$hash, H, L>
+        where
+            L: ArraySize + IsEqual<U1> + IsNotEqual<U1>,
+            H: ArraySize + Mul<L, Output: Add<U7, Output: Div<U8, Output: Mul<NotEq<L, U1>>>>>,
+            U4: Mul<TypeEq<L, U1>, Output: Add<XmssMtIndexSize<H, L>, Output: ArraySize>>,
+        {
+            type Size = Sum<Prod<U4, TypeEq<L, U1>>, XmssMtIndexSize<H, L>>;
+        }
+
+        #[cfg(feature = "spki")]
+        impl<H: Unsigned, L: Unsigned> Spki for Generic<$hash, H, L>
+        where
+            Self: Scheme<Digest = $hash, Seed = Output<$hash>>,
+        {
+            #[cfg(feature = "alloc")]
+            // RFC 8391, Sections 4.1.7 and 4.2.2 (public-key size).
+            fn key_len(_key: &crate::VerifyingKey<Self>) -> DerLength {
+                DerLength::new(4 + 2 * <$hash as OutputSizeUser>::OutputSize::U32)
+            }
+
+            #[cfg(feature = "alloc")]
+            // RFC 8391, Sections 4.1.7 and 4.2.2 (public-key serialization).
+            fn encode_key(
+                key: &crate::VerifyingKey<Self>,
+                writer: &mut impl Writer,
+            ) -> der::Result<()> {
+                let identifier = const { parameter_id(H::U64, L::U64, $xmss_base, $xmssmt_base) };
+                writer.write(&identifier.to_be_bytes())?;
+                writer.write(&key.root)?;
+                writer.write(&key.seed)
+            }
+
+            // RFC 8391, Sections 4.1.7 and 4.2.2 (public-key parsing).
+            fn decode_key(key: BitStringRef<'_>) -> Option<crate::VerifyingKey<Self>> {
+                let expected = const { parameter_id(H::U64, L::U64, $xmss_base, $xmssmt_base) };
+                let bytes = key.as_bytes()?;
+                let (identifier, bytes) = bytes.split_at_checked(4)?;
+                if identifier != expected.to_be_bytes() {
+                    return None;
+                }
+                let (root, seed) =
+                    bytes.split_at_checked(<$hash as OutputSizeUser>::OutputSize::USIZE)?;
+                Some(crate::VerifyingKey {
+                    root: root.try_into().ok()?,
+                    seed: seed.try_into().ok()?,
+                })
+            }
+        }
+
         impl<H: Unsigned, L: Unsigned> AlgorithmName for Generic<$hash, H, L> {
+            // RFC 8391, Sections 5.3 and 5.4 (parameter-set names).
             fn write_alg_name(f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 let bits = <$hash as OutputSizeUser>::OutputSize::USIZE * 8;
                 if L::USIZE == 1 {
@@ -312,10 +416,10 @@ macro_rules! impl_algorithm_name {
     };
 }
 
-impl_algorithm_name!(sha2::Sha256, "SHA2");
-impl_algorithm_name!(sha2::Sha512, "SHA2");
-impl_algorithm_name!(XofFixedWrapper<shake::Shake128, U32>, "SHAKE");
-impl_algorithm_name!(XofFixedWrapper<shake::Shake256, U64>, "SHAKE");
+impl_parameters!(sha2::Sha256, "SHA2", 0, 0);
+impl_parameters!(sha2::Sha512, "SHA2", 3, 8);
+impl_parameters!(XofFixedWrapper<shake::Shake128, U32>, "SHAKE", 6, 16);
+impl_parameters!(XofFixedWrapper<shake::Shake256, U64>, "SHAKE", 9, 24);
 
 /// RFC 8391 `XMSS-SHA2_10_256` parameter set.
 pub type XmssSha2_10_256 = Generic<sha2::Sha256, U10, U1>;
