@@ -224,7 +224,9 @@ where
         bytes_from_hex::<N>(vector.last_secret)
     );
     assert_eq!(
-        scheme.chain((len - 1) as u32, 14, &private_key).as_slice(),
+        scheme
+            .chain((len - 1).try_into().unwrap(), 14, &private_key)
+            .as_slice(),
         bytes_from_hex::<N>(vector.chain_output)
     );
 }

@@ -40,14 +40,14 @@ where
     type Digest = Hash;
     type Seed = Output<Hash>;
 
-    const W: u32 = <Rfc<Hash, H, L> as Scheme>::W;
+    const W: u8 = <Rfc<Hash, H, L> as Scheme>::W;
     type SignatureLength = <Rfc<Hash, H, L> as Scheme>::SignatureLength;
 
-    fn chain(&self, chain_index: u32, hash_index: u32, element: &Element<Self>) -> Element<Self> {
+    fn chain(&self, chain_index: u16, hash_index: u8, element: &Element<Self>) -> Element<Self> {
         self.0.chain(chain_index, hash_index, element)
     }
 
-    fn encode(message: &Element<Self>) -> impl Iterator<Item = u32> {
+    fn encode(message: &Element<Self>) -> impl Iterator<Item = u8> {
         Rfc::<Hash, H, L>::encode(message)
     }
 
@@ -95,8 +95,8 @@ where
         self.0.leaf(leaf);
     }
 
-    fn index(&mut self) -> &mut u64 {
-        self.0.index()
+    fn index(&mut self, index: u64) {
+        self.0.index(index);
     }
 
     fn parent(

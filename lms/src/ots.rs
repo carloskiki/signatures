@@ -1,0 +1,287 @@
+//! Leighton-Micali one-time signatures (LM-OTS).
+
+use core::ops::{Add, Div, Mul};
+use digest::{
+    Digest, Output,
+    array::ArraySize,
+    consts::{U1, U2, U4, U8, U12, U30, U255},
+    typenum::{Log2, Logarithm2, Prod, Quot, Sum, Unsigned},
+};
+use hbss::wots::{self, Element, MessageDigest, Scheme, VerifyingKey};
+use signature::{Error, MultipartVerifier, SignatureEncoding, Verifier, rand_core::TryCryptoRng};
+use zerocopy::{
+    ByteEq, ByteHash, FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned, big_endian,
+};
+
+use crate::TypeCode;
+
+const D_PBLC: u16 = 0x8080;
+const D_MESG: u16 = 0x8181;
+
+/// LM-OTS with digest `D` and `W` bits per digit (1, 2, 4, or 8).
+///
+/// The digest output size determines the lengths of keys, randomizers, and chain
+/// elements, and the number of chains in a signature.
+#[derive(Clone, Debug)]
+pub struct LmOts<D, const W: u8> {
+    digest: D,
+    /// LMS leaf number q.
+    pub address: u32,
+}
+
+impl<D: Digest, const W: u8> From<&[u8; 16]> for LmOts<D, W> {
+    fn from(identifier: &[u8; 16]) -> Self {
+        let mut digest = D::new();
+        digest.update(identifier);
+        Self { digest, address: 0 }
+    }
+}
+
+impl<D: Digest + Clone, const W: u8> LmOts<D, W> {
+    pub(super) fn identifier_digest(&self) -> D {
+        self.digest.clone()
+    }
+
+    fn digest_state(&self) -> D {
+        let mut digest = self.identifier_digest();
+        digest.update(self.address.to_be_bytes());
+        digest
+    }
+
+    /// Hashes one chain step, or expands a secret element when `hash_index = 255`.
+    fn digest(&self, chain_index: u16, hash_index: u8, value: &Output<D>) -> Output<D> {
+        let mut digest = self.digest_state();
+        digest.update(chain_index.to_be_bytes());
+        digest.update([hash_index]);
+        digest.update(value);
+        digest.finalize()
+    }
+}
+
+impl<D: Digest + Clone, const W: u8> MessageDigest for LmOts<D, W>
+where
+    Self: Scheme<Digest = D>,
+{
+    /// Computes the LM-OTS message digest Q using the randomizer C.
+    /// LM-OTS does not include a Merkle root in this hash.
+    fn message_digest(
+        &self,
+        message: &[&[u8]],
+        randomizer: &Element<Self>,
+        _root: &Element<Self>,
+    ) -> Element<Self> {
+        let mut digest = self.digest_state();
+        digest.update(D_MESG.to_be_bytes());
+        digest.update(randomizer);
+        for part in message {
+            digest.update(part);
+        }
+        digest.finalize()
+    }
+}
+
+macro_rules! impl_scheme {
+    ($width:ty, $digits_per_byte:ty, $checksum_factor:ty) => {
+        impl<D: Digest + Clone> Scheme for LmOts<D, { <$width>::U8 }>
+        where
+            D::OutputSize: Mul<$digits_per_byte>
+                + Mul<$checksum_factor, Output: Logarithm2<Output: Div<$width>>>,
+            Prod<D::OutputSize, $digits_per_byte>: Add<
+                    Quot<Log2<Prod<D::OutputSize, $checksum_factor>>, $width>,
+                    Output: Add<U1, Output: ArraySize>,
+                >,
+        {
+            type Digest = D;
+            type Seed = [u8; 16];
+            const W: u8 = <$width>::U8;
+            // u = n * (8 / w), max_checksum = n * (8 / w) * (2^w - 1).
+            // p = u + floor(log2(max_checksum) / w) + 1 (RFC 8554, Appendix B).
+            type SignatureLength = Sum<
+                Sum<
+                    Prod<D::OutputSize, $digits_per_byte>,
+                    Quot<Log2<Prod<D::OutputSize, $checksum_factor>>, $width>,
+                >,
+                U1,
+            >;
+
+            fn chain(
+                &self,
+                chain_index: u16,
+                hash_index: u8,
+                element: &Element<Self>,
+            ) -> Element<Self> {
+                self.digest(chain_index, hash_index, element)
+            }
+
+            fn encode(message: &Element<Self>) -> impl Iterator<Item = u8> {
+                wots::encode::<{ <$width>::U8 }>(
+                    message,
+                    Self::SignatureLength::USIZE - D::OutputSize::USIZE * (8 / <$width>::USIZE),
+                )
+            }
+
+            fn compress(&self, elements: impl IntoIterator<Item = Element<Self>>) -> Element<Self> {
+                let mut digest = self.digest_state();
+                digest.update(D_PBLC.to_be_bytes());
+                for element in elements {
+                    digest.update(element);
+                }
+                digest.finalize()
+            }
+
+            fn generate(&self, key: &Element<Self>) -> impl Iterator<Item = Element<Self>> {
+                (0..Self::SignatureLength::U16)
+                    .map(move |chain_index| self.digest(chain_index, 0xff, key))
+            }
+        }
+    };
+}
+
+// Arguments: w, 8 / w, (8 / w) * (2^w - 1).
+impl_scheme!(U1, U8, U8);
+impl_scheme!(U2, U4, U12);
+impl_scheme!(U4, U2, U30);
+impl_scheme!(U8, U1, U255);
+
+impl<const W: u8> TypeCode for LmOts<sha2::Sha256, W> {
+    const TYPECODE: u32 = match W {
+        1 => 1,
+        2 => 2,
+        4 => 3,
+        8 => 4,
+        _ => panic!("Invalid W parameter"),
+    };
+}
+
+/// An LM-OTS signature in RFC 8554.
+#[repr(C)]
+#[derive(Immutable, FromBytes, IntoBytes, Unaligned, KnownLayout, ByteEq, ByteHash)]
+pub struct Signature<S: Scheme> {
+    pub typecode: big_endian::U32,
+    /// The LM-OTS randomizer C.
+    pub randomizer: Element<S>,
+    /// The LM-OTS chain elements Y.
+    pub signature: wots::Signature<S>,
+}
+
+impl<S: Scheme> Clone for Signature<S> {
+    fn clone(&self) -> Self {
+        Self {
+            typecode: self.typecode,
+            randomizer: self.randomizer.clone(),
+            signature: self.signature.clone(),
+        }
+    }
+}
+
+impl<S: Scheme> Copy for Signature<S>
+where
+    Element<S>: Copy,
+    wots::Signature<S>: Copy,
+{
+}
+
+impl<S: Scheme> AsRef<[u8]> for Signature<S>
+where
+    Self: IntoBytes + Immutable,
+{
+    fn as_ref(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl<'a, S: Scheme> TryFrom<&'a [u8]> for Signature<S>
+where
+    Self: FromBytes,
+{
+    type Error = zerocopy::SizeError<&'a [u8], Self>;
+
+    fn try_from(bytes: &'a [u8]) -> Result<Self, Self::Error> {
+        Self::read_from_bytes(bytes)
+    }
+}
+
+impl<S: Scheme> SignatureEncoding for Signature<S>
+where
+    Self: Copy + FromBytes + IntoBytes + Immutable + 'static,
+{
+    type Repr = Self;
+
+    fn to_bytes(&self) -> Self::Repr {
+        *self
+    }
+    
+    fn encoded_len(&self) -> usize {
+        size_of::<Self>()
+    }
+}
+
+/// A standalone LM-OTS signing key with address zero.
+///
+/// Use a fresh secret seed and identifier for each key. Rebuilding a key
+/// from the same inputs would let you reuse a one-time key.
+#[derive(zeroize::ZeroizeOnDrop)]
+pub struct SigningKey<S: Scheme> {
+    pub private_seed: Element<S>,
+    #[zeroize(skip)]
+    pub verifying_key: VerifyingKey<S>,
+}
+
+impl<S: Scheme> SigningKey<S> {
+    /// Creates a key from a uniformly random secret seed and public identifier.
+    pub fn new(private_seed: Element<S>, public_seed: S::Seed) -> Self {
+        let scheme = S::from(&public_seed);
+        let root = scheme.verifying_key(&private_seed);
+        Self {
+            private_seed,
+            verifying_key: VerifyingKey {
+                seed: public_seed,
+                root,
+            },
+        }
+    }
+}
+
+impl<S: Scheme + MessageDigest + TypeCode> SigningKey<S> {
+    /// Consumes the key and signs a message with a fresh randomizer.
+    ///
+    /// The key is not consumed if the RNG fails.
+    pub fn sign<R: TryCryptoRng + ?Sized>(
+        self,
+        rng: &mut R,
+        message: &[u8],
+    ) -> Result<Signature<S>, (R::Error, Self)> {
+        let mut randomizer = Element::<S>::default();
+        if let Err(error) = rng.try_fill_bytes(&mut randomizer) {
+            return Err((error, self));
+        }
+        let scheme = S::from(&self.verifying_key.seed);
+        let digest = scheme.message_digest(&[message], &randomizer, &self.verifying_key.root);
+        let signature = scheme.sign(&self.private_seed, &digest);
+        Ok(Signature {
+            typecode: S::TYPECODE.into(),
+            randomizer,
+            signature,
+        })
+    }
+}
+
+impl<S: Scheme + MessageDigest + TypeCode> MultipartVerifier<Signature<S>> for VerifyingKey<S> {
+    fn multipart_verify(&self, msg: &[&[u8]], signature: &Signature<S>) -> Result<(), signature::Error> {
+        if signature.typecode.get() != S::TYPECODE {
+            return Err(Error::new());
+        }
+        let scheme = S::from(&self.seed);
+        let digest = scheme.message_digest(msg, &signature.randomizer, &self.root);
+        if scheme.verifying_key_from_signature(&digest, &signature.signature) != self.root {
+            return Err(Error::new())
+        }
+        Ok(())
+    }
+}
+
+impl<S: Scheme + MessageDigest + TypeCode> Verifier<Signature<S>> for VerifyingKey<S> {
+    fn verify(&self, msg: &[u8], signature: &Signature<S>) -> Result<(), Error> {
+        self.multipart_verify(&[msg], signature)
+    }
+}

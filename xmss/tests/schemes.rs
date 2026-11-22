@@ -3,7 +3,7 @@
 use core::convert::Infallible;
 use hbss::{
     storage::CacheCompatible,
-    wots::{Element, MerkleScheme, MessageDigest},
+    wots::{self, Element, MerkleScheme, MessageDigest},
 };
 use sha2::digest::typenum::Unsigned;
 use signature::{
@@ -74,6 +74,27 @@ where
     // Partitioning, including empty parts, must not change the message.
     key.multipart_verify(&[b"", b"te", b"st message", b""], signature)
         .expect("equivalent partition");
+
+    // Compute the message digest at the signing address, then reconstruct from
+    // the seed and index to check that root selects the address for every layer.
+    let index = signature.index();
+    let mut addressed = S::from(&key.seed);
+    addressed.index(index);
+    let digest = addressed.message_digest(PARTS, &signature.randomizer, &key.root);
+    assert_eq!(
+        wots::root::<S>(&key.seed, index, &digest, core::iter::empty()),
+        digest
+    );
+    let signatures = signature.signature.iter().zip(
+        signature
+            .authentication_path
+            .iter()
+            .map(|path| path.as_slice()),
+    );
+    assert_eq!(
+        wots::root::<S>(&key.seed, index, &digest, signatures),
+        key.root
+    );
 }
 
 fn check_signature_encoding<S>(signature: &Signature<S>)

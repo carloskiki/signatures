@@ -219,8 +219,6 @@ impl<S: MerkleScheme<Height: CacheCompatible>> SigningKey<S> {
     /// Initializes the signing key, traversal cache, and upper-layer signatures at index zero.
     pub fn new(private_seed: Element<S>, prf_seed: Element<S>, seed: S::Seed) -> Self {
         let mut scheme = S::from(&seed);
-        *scheme.index() = 0;
-        scheme.layer(0);
         let (storage, mut root) = TraversalCache::initialize(&mut scheme, &private_seed);
         let mut upper_signatures = Array::<_, Diff<S::Layers, U1>>::default();
         for (layer, signature) in upper_signatures.iter_mut().enumerate() {
@@ -373,8 +371,7 @@ impl<S: MerkleScheme<Height: CacheCompatible> + IndexSize + MessageDigest> Signi
             .filter(|next| u128::from(*next) < (1u128 << height));
 
         let mut scheme = S::from(&self.verifying_key.seed);
-        *scheme.index() = index;
-        scheme.layer(0);
+        scheme.index(index);
         let mask = (1u64 << S::Height::USIZE) - 1;
         let leaf = (index & mask) as u32;
         if leaf == 0 && index != 0 {
@@ -384,7 +381,6 @@ impl<S: MerkleScheme<Height: CacheCompatible> + IndexSize + MessageDigest> Signi
                 let layer = layer + 1;
                 scheme.layer(layer as u8);
                 let leaf = ((index >> (layer * S::Height::USIZE)) & mask) as u32;
-                scheme.leaf(leaf);
                 let wots = scheme.sign(&self.private_seed, &root);
                 let (parent_root, path) = root_and_path(&mut scheme, &self.private_seed, leaf);
                 *signature = (wots, path);
@@ -393,13 +389,16 @@ impl<S: MerkleScheme<Height: CacheCompatible> + IndexSize + MessageDigest> Signi
                     break;
                 }
             }
+            // Select the bottom tree for authentication-path generation.
+            scheme.index(index);
             scheme.layer(0);
         }
-        let message = scheme.message_digest(msg, &randomizer, &self.verifying_key.root);
         let path = self
             .storage
             .authentication_path(&mut scheme, &self.private_seed, leaf)
             .ok_or_else(Error::new)?;
+        scheme.leaf(leaf);
+        let message = scheme.message_digest(msg, &randomizer, &self.verifying_key.root);
         let signature = scheme.sign(&self.private_seed, &message);
         let mut encoded_index = Array::<u8, S::Size>::default();
         let index_bytes = index.to_be_bytes();
@@ -468,8 +467,7 @@ impl<S: MerkleScheme<Height: CacheCompatible> + IndexSize + MessageDigest>
         }
 
         let mut scheme = S::from(&self.seed);
-        *scheme.index() = index;
-        scheme.layer(0);
+        scheme.index(index);
         let message = scheme.message_digest(msg, &signature.randomizer, &self.root);
         let signatures = signature.signature.iter().zip(
             signature
@@ -477,7 +475,7 @@ impl<S: MerkleScheme<Height: CacheCompatible> + IndexSize + MessageDigest>
                 .iter()
                 .map(|path| path.as_slice()),
         );
-        let root = scheme.root(&message, signatures);
+        let root = wots::root::<S>(&self.seed, index, &message, signatures);
         (root == self.root).then_some(()).ok_or_else(Error::new)
     }
 }

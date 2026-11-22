@@ -40,15 +40,26 @@ cargo install
 Our implementation uses strongly typed private and public key types.
 
 ```rust
-let mut rng = thread_rng();
-let mut seckey = lms::lms::PrivateKey::new::<LmsSha256M32H10<LmsOtsSha256N32W4> > ( & mut rng);
-let pubkey = seckey.public();   // of type lms::lms::PublicKey<LmsSha256M32H10>
-let sig    = seckey.try_sign_with_rng( & mut rng, "example".as_bytes()).unwrap();
-let sig_valid = pubkey.verify("example".as_bytes(), & sig).is_ok();
+use lms_signature::{LmsSha256M32H5, SigningKey};
+use signature::{Keypair, RandomizedSignerMut, Verifier, rand_core::TryCryptoRng};
+
+fn example(rng: &mut impl TryCryptoRng) {
+    let mut private_seed = [0; 32];
+    let mut identifier = [0; 16];
+    rng.try_fill_bytes(&mut private_seed).expect("random seed");
+    rng.try_fill_bytes(&mut identifier).expect("random identifier");
+
+    let mut key = SigningKey::<LmsSha256M32H5>::new(private_seed.into(), identifier);
+    let public_key = key.verifying_key();
+    let signature = key.try_sign_with_rng(rng, b"example").expect("sign");
+    public_key.verify(b"example", &signature).expect("verify");
+}
 ```
 
-We can generate LMOTS signatures in the same way using `lms::ots::PrivateKey`
-instead.
+The `LmsSha256M32H5`, `LmsSha256M32H10`, `LmsSha256M32H15`,
+`LmsSha256M32H20`, and `LmsSha256M32H25` parameter sets support LM-OTS digit
+widths of 1, 2, 4, or 8 bits, defaulting to 4. For example,
+`LmsSha256M32H5<8>` selects 8-bit digits. HSS is not implemented.
 
 ### Key Management
 

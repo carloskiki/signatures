@@ -105,8 +105,8 @@ where
     }
 
     // RFC 8391, Section 4.1.3 (private-key index).
-    fn index(&mut self) -> &mut u64 {
-        &mut self.index
+    fn index(&mut self, index: u64) {
+        self.index = index;
     }
 
     // RFC 8391, Section 4.1.10, Algorithm 13 (parent reconstruction).
@@ -175,11 +175,13 @@ where
     type Digest = D;
     type Seed = Output<D>;
 
-    const W: u32 = 4;
+    const W: u8 = 4;
     type SignatureLength = Sum<Prod<D::OutputSize, U2>, U3>;
 
     // RFC 8391, Section 3.1.2, Algorithm 2 (single chain step).
-    fn chain(&self, chain_index: u32, hash_index: u32, element: &Element<Self>) -> Element<Self> {
+    fn chain(&self, chain_index: u16, hash_index: u8, element: &Element<Self>) -> Element<Self> {
+        let chain_index = u32::from(chain_index);
+        let hash_index = u32::from(hash_index);
         let key = self.prf(0, chain_index, hash_index, 0);
         let bm = self.prf(0, chain_index, hash_index, 1);
         let mut index = 0;
@@ -198,7 +200,7 @@ where
     }
 
     // RFC 8391, Sections 2.6 and 3.1.5 (digits and checksum).
-    fn encode(message: &Element<Self>) -> impl Iterator<Item = u32> {
+    fn encode(message: &Element<Self>) -> impl Iterator<Item = u8> {
         crate::wots::encode::<4>(message, 3)
     }
 

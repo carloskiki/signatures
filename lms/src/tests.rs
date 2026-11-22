@@ -1,9 +1,11 @@
-use super::Sha256;
-use crate::{
-    tests::{SignatureVector, bytes_from_hex, check, patterned_bytes},
-    wots::{Element, Scheme},
-};
-use digest::{Digest, Output};
+use crate::tests::helpers::{SignatureVector, bytes_from_hex, check, patterned_bytes};
+use crate::{TypeCode, ots::LmOts};
+use digest::{Output, typenum::Unsigned};
+use hbss::wots::{Element, MessageDigest, Scheme};
+use sha2::Sha256;
+
+mod generic;
+mod helpers;
 use std::vec::Vec;
 
 struct TestVector {
@@ -177,7 +179,7 @@ const SHA256_W8: [TestVector; 2] = [
 #[test]
 fn sha256_w1() {
     for vector in &SHA256_W1 {
-        let mut scheme = Sha256::<1>::from(&vector.identifier);
+        let mut scheme = LmOts::<Sha256, 1>::from(&vector.identifier);
         scheme.address = vector.address;
         test_vector(scheme, vector);
     }
@@ -186,7 +188,7 @@ fn sha256_w1() {
 #[test]
 fn sha256_w2() {
     for vector in &SHA256_W2 {
-        let mut scheme = Sha256::<2>::from(&vector.identifier);
+        let mut scheme = LmOts::<Sha256, 2>::from(&vector.identifier);
         scheme.address = vector.address;
         test_vector(scheme, vector);
     }
@@ -195,7 +197,7 @@ fn sha256_w2() {
 #[test]
 fn sha256_w4() {
     for vector in &SHA256_W4 {
-        let mut scheme = Sha256::<4>::from(&vector.identifier);
+        let mut scheme = LmOts::<Sha256, 4>::from(&vector.identifier);
         scheme.address = vector.address;
         test_vector(scheme, vector);
     }
@@ -204,21 +206,22 @@ fn sha256_w4() {
 #[test]
 fn sha256_w8() {
     for vector in &SHA256_W8 {
-        let mut scheme = Sha256::<8>::from(&vector.identifier);
+        let mut scheme = LmOts::<Sha256, 8>::from(&vector.identifier);
         scheme.address = vector.address;
         test_vector(scheme, vector);
     }
 }
 
-fn test_vector<const W: u32>(mut scheme: Sha256<W>, vector: &TestVector)
+fn test_vector<const W: u8>(mut scheme: LmOts<Sha256, W>, vector: &TestVector)
 where
-    Sha256<W>: Scheme<Digest = sha2::Sha256, Seed = [u8; 16]>,
+    LmOts<Sha256, W>: MessageDigest<Digest = sha2::Sha256, Seed = [u8; 16]>,
 {
-    let len = usize::from(Sha256::<W>::LEN);
-    check::<Sha256<W>, 32>(&scheme, &vector.expected, len);
-    let private_key = Element::<Sha256<W>>::from(vector.expected.private_key);
-    let randomizer = Element::<Sha256<W>>::from(vector.randomizer);
-    let message = scheme.hash_message(&randomizer, vector.message);
+    let len = <LmOts<Sha256, W> as Scheme>::SignatureLength::USIZE;
+    check::<LmOts<Sha256, W>, 32>(&scheme, &vector.expected, len);
+    let private_key = Element::<LmOts<Sha256, W>>::from(vector.expected.private_key);
+    let randomizer = Element::<LmOts<Sha256, W>>::from(vector.randomizer);
+    let root = Output::<Sha256>::default();
+    let message = scheme.message_digest(&[vector.message], &randomizer, &root);
     assert_eq!(message.as_slice(), vector.expected.message);
     let starts: Vec<_> = scheme.generate(&private_key).collect();
     assert_eq!(
@@ -229,23 +232,31 @@ where
         starts[len - 1].as_slice(),
         bytes_from_hex::<32>(vector.last_secret)
     );
-    let public_key = Element::<Sha256<W>>::from(bytes_from_hex::<32>(vector.expected.public_key));
+    let public_key =
+        Element::<LmOts<Sha256, W>>::from(bytes_from_hex::<32>(vector.expected.public_key));
     let signature = scheme.sign(&private_key, &message);
-    let changed_message = scheme.hash_message(&randomizer, b"LM-OTS changed message");
+    let changed_message = scheme.message_digest(&[b"LM-OTS changed message"], &randomizer, &root);
     assert_ne!(
         scheme.verifying_key_from_signature(&changed_message, &signature),
         public_key
     );
     let mut changed_randomizer = randomizer;
     changed_randomizer[0] ^= 1;
-    let changed_message = scheme.hash_message(&changed_randomizer, vector.message);
+    let changed_message = scheme.message_digest(&[vector.message], &changed_randomizer, &root);
     assert_ne!(
         scheme.verifying_key_from_signature(&changed_message, &signature),
         public_key
     );
 
     if let Some(root) = vector.lms_root {
-        check_lms_root::<W>(&scheme, &vector.identifier, &public_key, root);
+        check_lms_root::<W>(
+            &scheme,
+            &vector.identifier,
+            &signature,
+            &randomizer,
+            vector.message,
+            root,
+        );
     }
     scheme.address ^= 1;
     assert_ne!(
@@ -255,7 +266,7 @@ where
     scheme.address ^= 1;
     let mut changed_identifier = vector.identifier;
     changed_identifier[0] ^= 1;
-    let mut changed_scheme = Sha256::<W>::from(&changed_identifier);
+    let mut changed_scheme = LmOts::<Sha256, W>::from(&changed_identifier);
     changed_scheme.address = scheme.address;
     assert_ne!(
         changed_scheme.verifying_key_from_signature(&message, &signature),
@@ -263,22 +274,20 @@ where
     );
 }
 
-fn check_lms_root<const W: u32>(
-    scheme: &Sha256<W>,
+fn check_lms_root<const W: u8>(
+    scheme: &LmOts<Sha256, W>,
     identifier: &[u8; 16],
-    public_key: &Output<sha2::Sha256>,
+    signature: &hbss::wots::Signature<LmOts<Sha256, W>>,
+    randomizer: &Output<sha2::Sha256>,
+    message: &[u8],
     root: &str,
-) {
-    // Authenticate K against the published LMS root using the RFC's path.
-    // https://www.rfc-editor.org/rfc/rfc8554.html#appendix-F
-    let mut index = 1024 + scheme.address;
-    let mut digest = sha2::Sha256::new();
-    digest.update(identifier);
-    digest.update(index.to_be_bytes());
-    digest.update(0x8282u16.to_be_bytes());
-    digest.update(public_key);
-    let mut node = digest.finalize();
-    for sibling in [
+) where
+    LmOts<Sha256, W>: Scheme<Digest = sha2::Sha256>,
+{
+    // RFC 8554 Appendix F, Test Case 2: verify the top-level LMS signature
+    // against the published root, treating its signed bytes as an LMS message.
+    type S<const W: u8> = crate::LmsSha256M32H10<W>;
+    let authentication_path = [
         "b326493313053ced3876db9d237148181b7173bc7d042cefb4dbe94d2e58cd21",
         "a769db4657a103279ba8ef3a629ca84ee836172a9c50e51f45581741cf808315",
         "0b491cb4ecbbabec128e7c81a46e62a67b57640a0a78be1cbf7dd9d419a10cd8",
@@ -289,21 +298,23 @@ fn check_lms_root<const W: u32>(
         "d045851acf6a0a0ea9c710b805cced4635ee8c107362f0fc8d80c14d0ac49c51",
         "6703d26d14752f34c1c0d2c4247581c18c2cf4de48e9ce949be7c888e9caebe4",
         "a415e291fd107d21dc1f084b1158208249f28f4f7c7e931ba7b3bd0d824a4570",
-    ] {
-        let sibling = bytes_from_hex::<32>(sibling);
-        let mut digest = sha2::Sha256::new();
-        digest.update(identifier);
-        digest.update((index / 2).to_be_bytes());
-        digest.update(0x8383u16.to_be_bytes());
-        if index % 2 == 0 {
-            digest.update(node);
-            digest.update(sibling);
-        } else {
-            digest.update(sibling);
-            digest.update(node);
-        }
-        node = digest.finalize();
-        index /= 2;
-    }
-    assert_eq!(node.as_slice(), bytes_from_hex::<32>(root));
+    ]
+    .map(|sibling| Output::<sha2::Sha256>::from(bytes_from_hex::<32>(sibling)));
+    let signature = crate::Signature::<S<W>> {
+        index: scheme.address.into(),
+        ots_signature: crate::ots::Signature {
+            typecode: LmOts::<Sha256, W>::TYPECODE.into(),
+            randomizer: *randomizer,
+            signature: signature.clone(),
+        },
+        typecode: S::<W>::TYPECODE.into(),
+        authentication_path: authentication_path.into(),
+    };
+    let key = crate::VerifyingKey::<S<W>> {
+        seed: *identifier,
+        root: bytes_from_hex::<32>(root).into(),
+    };
+    use signature::Verifier;
+    key.verify(message, &signature)
+        .expect("published RFC 8554 root");
 }

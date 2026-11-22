@@ -173,19 +173,24 @@ macro_rules! impl_scheme {
             type Digest = $digest;
             type Seed = [u8; N];
             type SignatureLength = Sum<Prod<U<N>, U2>, U3>;
-            const W: u32 = 4;
+            const W: u8 = 4;
 
             fn chain(
                 &self,
-                chain_index: u32,
-                hash_index: u32,
+                chain_index: u16,
+                hash_index: u8,
                 element: &Element<Self>,
             ) -> Element<Self> {
-                self.digest(WOTS_HASH, chain_index, hash_index, element.as_ref())
-                    .into()
+                self.digest(
+                    WOTS_HASH,
+                    u32::from(chain_index),
+                    u32::from(hash_index),
+                    element.as_ref(),
+                )
+                .into()
             }
 
-            fn encode(message: &Element<Self>) -> impl Iterator<Item = u32> {
+            fn encode(message: &Element<Self>) -> impl Iterator<Item = u8> {
                 crate::wots::encode::<4>(message, 3)
             }
 

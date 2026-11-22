@@ -20,13 +20,13 @@ const D_MESG: u16 = 0x8181;
 /// LMOTS_SHA256_N32 with RFC parameter `W` bits per digit (1, 2, 4, or 8).
 /// [`Scheme::W`] gives the number of bits per digit.
 #[derive(Clone)]
-pub struct Sha256<const W: u32 = 4> {
+pub struct Sha256<const W: u8 = 4> {
     digest: sha2::Sha256,
     /// LMS leaf number q.
     pub address: u32,
 }
 
-impl<const W: u32> From<&[u8; 16]> for Sha256<W> {
+impl<const W: u8> From<&[u8; 16]> for Sha256<W> {
     fn from(identifier: &[u8; 16]) -> Self {
         const { assert!(matches!(W, 1 | 2 | 4 | 8), "Invalid W parameter") };
         let mut digest = sha2::Sha256::new();
@@ -35,7 +35,7 @@ impl<const W: u32> From<&[u8; 16]> for Sha256<W> {
     }
 }
 
-impl<const W: u32> Sha256<W> {
+impl<const W: u8> Sha256<W> {
     // Number of chains p from RFC 8554, Table 1.
     const LEN: u16 = match W {
         1 => 265,
@@ -85,23 +85,19 @@ macro_rules! impl_scheme {
         impl Scheme for Sha256<$log_w> {
             type Digest = sha2::Sha256;
             type Seed = [u8; 16];
-            const W: u32 = $log_w;
+            const W: u8 = $log_w;
             type SignatureLength = $length;
 
             fn chain(
                 &self,
-                chain_index: u32,
-                hash_index: u32,
+                chain_index: u16,
+                hash_index: u8,
                 element: &Element<Self>,
             ) -> Element<Self> {
-                self.digest(
-                    chain_index.try_into().expect("chain index must fit in u16"),
-                    hash_index.try_into().expect("hash index must fit in u8"),
-                    element,
-                )
+                self.digest(chain_index, hash_index, element)
             }
 
-            fn encode(message: &Element<Self>) -> impl Iterator<Item = u32> {
+            fn encode(message: &Element<Self>) -> impl Iterator<Item = u8> {
                 crate::wots::encode::<$log_w>(message, Self::SignatureLength::USIZE - 256 / $log_w)
             }
 

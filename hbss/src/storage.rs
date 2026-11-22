@@ -42,13 +42,14 @@ impl<W: MerkleScheme<Height: CacheCompatible>> TraversalCache<W> {
                     node.clone();
             }
         });
-        scheme.leaf(0);
         (cache, root)
     }
 
     /// Returns the current tree's authentication path and advances the traversal cache.
     /// Leaf indices must start at zero and advance sequentially, using the tree and key
     /// passed to `initialize`.
+    /// 
+    /// If the leaf index is out of bounds, returns `None` and leaves the cache unchanged.
     pub fn authentication_path(
         &mut self,
         scheme: &mut W,
@@ -129,7 +130,6 @@ impl<W: MerkleScheme<Height: CacheCompatible>> TraversalCache<W> {
                 self.leaves[slot] = scheme.verifying_key(key);
             }
         }
-        scheme.leaf(leaf);
         Some(path)
     }
 }
@@ -190,7 +190,7 @@ impl<W: MerkleScheme<Height: CacheCompatible>> Hash for TraversalCache<W> {
 }
 
 /// Computes the current tree's root and the authentication path for `leaf`.
-/// Restores the scheme's current-layer leaf position before returning.
+/// Leaves the scheme at the last address used to compute a node.
 pub fn root_and_path<W: MerkleScheme>(
     scheme: &mut W,
     key: &Element<W>,
@@ -203,7 +203,6 @@ pub fn root_and_path<W: MerkleScheme>(
             path[usize::from(height)] = node.clone();
         }
     });
-    scheme.leaf(leaf);
     (root, path)
 }
 
@@ -277,6 +276,7 @@ macro_rules! cache_sizes {
 }
 
 cache_sizes! {
+    U2  => (U2, U1),
     U5  => (U8,  U3),
     U6  => (U8, U7),
     U7  => (U16, U7),
@@ -293,6 +293,7 @@ cache_sizes! {
     U18 => (U512, U511),
     U19 => (U1024, U511),
     U20 => (U1024, U1024), // 1024 because 1023 is not an array size...
+    U25 => (U8192, U4096), // 4096 because 4095 is not an array size...
 }
 
 #[cfg(test)]
@@ -326,6 +327,7 @@ mod tests {
 
     struct TestScheme<H> {
         index: u64,
+        leaf_selections: usize,
         leaves_generated: Cell<usize>,
         parents_computed: Cell<usize>,
         height: PhantomData<H>,
@@ -335,6 +337,7 @@ mod tests {
         fn from(_: &()) -> Self {
             Self {
                 index: 0,
+                leaf_selections: 0,
                 leaves_generated: Cell::new(0),
                 parents_computed: Cell::new(0),
                 height: PhantomData,
@@ -346,12 +349,12 @@ mod tests {
         type Digest = TestDigest;
         type Seed = ();
         type SignatureLength = U1;
-        const W: u32 = 1;
+        const W: u8 = 1;
 
-        fn chain(&self, _: u32, _: u32, _: &Node) -> Node {
+        fn chain(&self, _: u16, _: u8, _: &Node) -> Node {
             unreachable!()
         }
-        fn encode(_: &Node) -> impl Iterator<Item = u32> {
+        fn encode(_: &Node) -> impl Iterator<Item = u8> {
             core::iter::empty()
         }
         fn compress(&self, _: impl IntoIterator<Item = Node>) -> Node {
@@ -376,10 +379,11 @@ mod tests {
         fn layer(&mut self, _: u8) {}
 
         fn leaf(&mut self, index: u32) {
+            self.leaf_selections += 1;
             self.index = u64::from(index);
         }
-        fn index(&mut self) -> &mut u64 {
-            &mut self.index
+        fn index(&mut self, index: u64) {
+            self.index = index;
         }
         fn parent(&self, height: u8, index: u32, node: &Node, sibling: &Node) -> (Node, u32) {
             self.parents_computed.set(self.parents_computed.get() + 1);
@@ -435,7 +439,8 @@ mod tests {
         assert_eq!(root, reference(H::USIZE, 0));
         assert_eq!(scheme.leaves_generated.get(), count);
         assert_eq!(scheme.parents_computed.get(), count - 1);
-        assert_eq!(scheme.index, 0);
+        assert_eq!(scheme.index, (count - 1) as u64);
+        assert_eq!(scheme.leaf_selections, count);
         for index in 0..chunk_size {
             assert_eq!(cache.leaves[index], leaf(index as u32));
         }
@@ -475,7 +480,7 @@ mod tests {
                 generated,
                 "leaf work at index {index}"
             );
-            assert_eq!(scheme.index, index as u64);
+            assert_eq!(scheme.leaf_selections, scheme.leaves_generated.get());
             assert_eq!(
                 scheme.parents_computed.get() - parents_before,
                 parents,
@@ -543,6 +548,19 @@ mod tests {
             assert_eq!(cache.leaves, leaves);
             assert_eq!(cache.nodes, nodes);
         }
+    }
+
+    #[test]
+    fn root_and_path_leaves_last_used_address() {
+        let mut scheme = TestScheme::<U5>::from(&());
+        let (root, path) = root_and_path(&mut scheme, &Node::default(), 7);
+        assert_eq!(root, reference(5, 0));
+        for (height, sibling) in path.iter().enumerate() {
+            assert_eq!(*sibling, reference(height, (7 >> height) ^ 1));
+        }
+        assert_eq!(scheme.index, 31);
+        assert_eq!(scheme.leaf_selections, 32);
+        assert_eq!(scheme.leaves_generated.get(), 32);
     }
 
     #[test]

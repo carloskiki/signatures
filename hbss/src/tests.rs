@@ -87,15 +87,12 @@ where
         Element::<S>::from([0; N]),
         Element::<S>::from([0xff; N]),
     ] {
-        let bits_per_digit = S::W as usize;
+        let bits_per_digit = usize::from(S::W);
         let bit_string: String = message.iter().map(|byte| format!("{byte:08b}")).collect();
         let expected: Vec<_> = bit_string
             .as_bytes()
             .chunks(bits_per_digit)
-            .map(|bits| {
-                bits.iter()
-                    .fold(0u32, |value, bit| value * 2 + u32::from(bit - b'0'))
-            })
+            .map(|bits| bits.iter().fold(0u8, |value, bit| value * 2 + (bit - b'0')))
             .collect();
         assert_eq!(len, S::SignatureLength::USIZE);
         let checksum_digits = len - expected.len();
@@ -103,11 +100,14 @@ where
         for &digit in &expected {
             assert_eq!(digits.next(), Some(digit));
         }
-        let radix = 1 << S::W;
-        let checksum: u32 = expected.iter().map(|digit| radix - 1 - digit).sum();
+        let radix = 1u32 << S::W;
+        let checksum: u32 = expected
+            .iter()
+            .map(|digit| radix - 1 - u32::from(*digit))
+            .sum();
         let mut decoded_checksum = 0;
         for _ in 0..checksum_digits {
-            decoded_checksum = decoded_checksum * radix + digits.next().unwrap();
+            decoded_checksum = decoded_checksum * radix + u32::from(digits.next().unwrap());
         }
         assert_eq!(decoded_checksum, checksum);
         assert_eq!(digits.next(), None);

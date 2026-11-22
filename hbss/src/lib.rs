@@ -16,9 +16,6 @@ use digest::{
 };
 
 #[cfg(feature = "spki")]
-use crate::wots::{Scheme, VerifyingKey};
-
-#[cfg(feature = "spki")]
 use spki::der::asn1::BitStringRef;
 
 #[cfg(all(feature = "spki", feature = "alloc"))]
@@ -26,40 +23,24 @@ use spki::der::{self, Length, Writer};
 
 pub mod wots;
 
-/// Implementation defined in `RFC 8554`.
-#[cfg(feature = "rfc8554")]
-pub mod rfc8554;
-
-/// Refinement of the WOTS schemes defined in `RFC 8391` and `RFC 8554`, supporting the parameter
-/// sets defined in `SP 800-208`.
-#[cfg(feature = "sp800-208")]
-pub mod sp800_208;
-
-/// Implementation defined in `FIPS 205`.
-#[cfg(feature = "fips205")]
-pub mod fips205;
-
 pub mod storage;
 
 /// SPKI encoding and decoding for a WOTS scheme.
 #[cfg(feature = "spki")]
-pub trait Spki: Scheme {
+pub trait Spki: wots::Scheme {
     /// Returns the byte length of the scheme-specific public key encoding.
     #[cfg(feature = "alloc")]
-    fn key_len(key: &VerifyingKey<Self>) -> Length;
+    fn key_len(key: &wots::VerifyingKey<Self>) -> Length;
 
     /// Writes the scheme-specific public key encoding used by SPKI.
     #[cfg(feature = "alloc")]
-    fn encode_key(key: &VerifyingKey<Self>, writer: &mut impl Writer) -> der::Result<()>;
+    fn encode_key(key: &wots::VerifyingKey<Self>, writer: &mut impl Writer) -> der::Result<()>;
 
     /// Decodes a scheme-specific public key bit string, returning `None` for malformed input.
-    fn decode_key(key: BitStringRef<'_>) -> Option<VerifyingKey<Self>>;
+    fn decode_key(key: BitStringRef<'_>) -> Option<wots::VerifyingKey<Self>>;
 }
 
-#[cfg(all(
-    test,
-    any(feature = "rfc8391", feature = "rfc8554", feature = "fips205")
-))]
+#[cfg(all(test, any(feature = "rfc8391", feature = "fips205")))]
 mod tests;
 
 /// Digest wrapper which truncates the output of `D` to `S` bytes.
