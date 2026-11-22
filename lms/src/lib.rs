@@ -1,6 +1,6 @@
 #![no_std]
 
-//! Leighton-Micali signatures (LMS) as specified in RFC 8554.
+//! Leighton-Micali signatures (LMS) as specified in RFC 8554 and RFC 9858.
 //!
 //! [`Lms`] builds an LMS tree from the [`ots::LmOts`] LM-OTS implementation.
 //! Signing requires a mutable key and fresh randomness for each signature.
@@ -16,10 +16,15 @@ use core::{
     fmt::Debug,
     hash::{Hash, Hasher},
 };
-use digest::{array::Array, typenum::Unsigned};
+use digest::{
+    XofFixedWrapper,
+    array::Array,
+    consts::{U24, U32},
+    typenum::Unsigned,
+};
 use hbss::{
     storage::{CacheCompatible, TraversalCache},
-    wots::{self, Element, MerkleScheme, MessageDigest, Scheme},
+    wots::{self, Element, MerkleScheme, MessageDigest, Scheme, VerifyingKey},
 };
 use signature::{
     Error, KeypairRef, MultipartVerifier, RandomizedMultipartSignerMut, RandomizedSignerMut,
@@ -32,16 +37,16 @@ use zerocopy::{
 
 pub mod lms;
 pub mod ots;
+pub mod hss;
 
-pub use lms::{
-    Lms, LmsSha256M32H5, LmsSha256M32H10, LmsSha256M32H15, LmsSha256M32H20, LmsSha256M32H25,
-    VerifyingKey,
-};
+type Sha256_192 = hbss::TruncateWrapper<sha2::Sha256, U24>;
+type Shake256_256 = XofFixedWrapper<shake::Shake256, U32>;
+type Shake256_192 = XofFixedWrapper<shake::Shake256, U24>;
 
 #[cfg(test)]
 mod tests;
 
-/// Algorithms that have an assigned typecode as defined in RFC 8554, Section 3.2.
+/// Algorithms with a typecode assigned by RFC 8554 or RFC 9858.
 pub trait TypeCode {
     /// The algorithm's assigned typecode.
     const TYPECODE: u32;

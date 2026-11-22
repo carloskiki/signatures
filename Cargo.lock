@@ -801,6 +801,7 @@ dependencies = [
  "hbss",
  "hybrid-array",
  "sha2",
+ "shake",
  "signature",
  "zerocopy",
  "zeroize",

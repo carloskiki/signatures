@@ -16,6 +16,10 @@ digest = "0.11"
 hbss = { path = "../hbss" }
 hybrid-array = { version = "0.4", features = ["extra-sizes", "zeroize", "zerocopy"] }
 sha2 = "0.11"
+shake = "0.1"
 signature = { version = "3", features = ["rand_core"] }
 zerocopy = { version = "0.8.63", features = ["derive"] }
 zeroize = { version = "1.8", features = ["zeroize_derive"] }
+
+[lints]
+workspace = true

@@ -1,6 +1,6 @@
 //! Leighton-Micali signatures (LMS).
 
-use crate::{LmsParameters, TypeCode, ots::LmOts};
+use crate::{LmsParameters, Sha256_192, Shake256_192, Shake256_256, TypeCode, ots::LmOts};
 use core::{marker::PhantomData, ops::Mul};
 use digest::{
     Digest,
@@ -18,7 +18,7 @@ const D_INTR: u16 = 0x8383;
 ///
 /// Heights must be less than 32 so that node addresses fit in `u32`;
 /// `W` is 1, 2, 4, or 8. The same digest is used for LM-OTS and tree nodes.
-/// RFC 8554 defines typecodes for SHA-256 at heights 5, 10, 15, 20, and 25.
+/// RFC 8554 and RFC 9858 define typecodes at heights 5, 10, 15, 20, and 25.
 /// Other parameters can be used through [`Scheme`] and [`MerkleScheme`].
 #[derive(Clone, Debug)]
 pub struct Lms<D, H, const W: u8> {
@@ -82,11 +82,13 @@ where
         self.ots.address = leaf;
     }
 
+    #[allow(clippy::cast_possible_truncation, clippy::as_conversions)]
     fn index(&mut self, index: u64) {
-        // Height is less than 32, so the index fits in u32.
+        // Height is <= 32, so the index fits in u32.
         self.ots.address = index as u32;
     }
 
+    #[allow(clippy::integer_division_remainder_used)]
     fn parent(
         &self,
         height: u8,
@@ -126,29 +128,39 @@ where
     }
 }
 
-impl<H: Unsigned, const W: u8> TypeCode for Lms<sha2::Sha256, H, W> {
-    const TYPECODE: u32 = match H::U32 {
-        5 => 5,
-        10 => 6,
-        15 => 7,
-        20 => 8,
-        25 => 9,
-        _ => panic!("Invalid height"),
+macro_rules! impl_parameters {
+    ($digest:ty, $name:literal, $first_typecode:literal) => {
+        impl<H: Unsigned, const W: u8> TypeCode for Lms<$digest, H, W> {
+            const TYPECODE: u32 = $first_typecode
+                + match H::U32 {
+                    5 => 0,
+                    10 => 1,
+                    15 => 2,
+                    20 => 3,
+                    25 => 4,
+                    _ => panic!("Invalid height"),
+                };
+        }
+
+        impl<H: Unsigned, const W: u8> LmsParameters for Lms<$digest, H, W>
+        where
+            LmOts<$digest, W>: Scheme<Digest = $digest>,
+        {
+            type Ots = LmOts<$digest, W>;
+        }
+
+        impl<H: Unsigned, const W: u8> digest::common::AlgorithmName for Lms<$digest, H, W> {
+            fn write_alg_name(f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                write!(f, concat!($name, "_H{}"), H::U32)
+            }
+        }
     };
 }
 
-impl<H: Unsigned, const W: u8> LmsParameters for Lms<sha2::Sha256, H, W>
-where
-    LmOts<sha2::Sha256, W>: Scheme<Digest = sha2::Sha256>,
-{
-    type Ots = LmOts<sha2::Sha256, W>;
-}
-
-impl<H: Unsigned, const W: u8> digest::common::AlgorithmName for Lms<sha2::Sha256, H, W> {
-    fn write_alg_name(f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "LMS_SHA256_M32_H{}", H::U32)
-    }
-}
+impl_parameters!(sha2::Sha256, "LMS_SHA256_M32", 0x05);
+impl_parameters!(Sha256_192, "LMS_SHA256_M24", 0x0a);
+impl_parameters!(Shake256_256, "LMS_SHAKE_M32", 0x0f);
+impl_parameters!(Shake256_192, "LMS_SHAKE_M24", 0x14);
 
 /// LMS_SHA256_M32_H5 with `W` bits per LM-OTS digit.
 pub type LmsSha256M32H5<const W: u8 = 4> = Lms<sha2::Sha256, U5, W>;
@@ -160,3 +172,36 @@ pub type LmsSha256M32H15<const W: u8 = 4> = Lms<sha2::Sha256, U15, W>;
 pub type LmsSha256M32H20<const W: u8 = 4> = Lms<sha2::Sha256, U20, W>;
 /// LMS_SHA256_M32_H25 with `W` bits per LM-OTS digit.
 pub type LmsSha256M32H25<const W: u8 = 4> = Lms<sha2::Sha256, U25, W>;
+
+/// LMS_SHA256_M24_H5 with `W` bits per LM-OTS digit.
+pub type LmsSha256M24H5<const W: u8 = 4> = Lms<Sha256_192, U5, W>;
+/// LMS_SHA256_M24_H10 with `W` bits per LM-OTS digit.
+pub type LmsSha256M24H10<const W: u8 = 4> = Lms<Sha256_192, U10, W>;
+/// LMS_SHA256_M24_H15 with `W` bits per LM-OTS digit.
+pub type LmsSha256M24H15<const W: u8 = 4> = Lms<Sha256_192, U15, W>;
+/// LMS_SHA256_M24_H20 with `W` bits per LM-OTS digit.
+pub type LmsSha256M24H20<const W: u8 = 4> = Lms<Sha256_192, U20, W>;
+/// LMS_SHA256_M24_H25 with `W` bits per LM-OTS digit.
+pub type LmsSha256M24H25<const W: u8 = 4> = Lms<Sha256_192, U25, W>;
+
+/// LMS_SHAKE_M32_H5 with `W` bits per LM-OTS digit.
+pub type LmsShakeM32H5<const W: u8 = 4> = Lms<Shake256_256, U5, W>;
+/// LMS_SHAKE_M32_H10 with `W` bits per LM-OTS digit.
+pub type LmsShakeM32H10<const W: u8 = 4> = Lms<Shake256_256, U10, W>;
+/// LMS_SHAKE_M32_H15 with `W` bits per LM-OTS digit.
+pub type LmsShakeM32H15<const W: u8 = 4> = Lms<Shake256_256, U15, W>;
+/// LMS_SHAKE_M32_H20 with `W` bits per LM-OTS digit.
+pub type LmsShakeM32H20<const W: u8 = 4> = Lms<Shake256_256, U20, W>;
+/// LMS_SHAKE_M32_H25 with `W` bits per LM-OTS digit.
+pub type LmsShakeM32H25<const W: u8 = 4> = Lms<Shake256_256, U25, W>;
+
+/// LMS_SHAKE_M24_H5 with `W` bits per LM-OTS digit.
+pub type LmsShakeM24H5<const W: u8 = 4> = Lms<Shake256_192, U5, W>;
+/// LMS_SHAKE_M24_H10 with `W` bits per LM-OTS digit.
+pub type LmsShakeM24H10<const W: u8 = 4> = Lms<Shake256_192, U10, W>;
+/// LMS_SHAKE_M24_H15 with `W` bits per LM-OTS digit.
+pub type LmsShakeM24H15<const W: u8 = 4> = Lms<Shake256_192, U15, W>;
+/// LMS_SHAKE_M24_H20 with `W` bits per LM-OTS digit.
+pub type LmsShakeM24H20<const W: u8 = 4> = Lms<Shake256_192, U20, W>;
+/// LMS_SHAKE_M24_H25 with `W` bits per LM-OTS digit.
+pub type LmsShakeM24H25<const W: u8 = 4> = Lms<Shake256_192, U25, W>;

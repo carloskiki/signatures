@@ -1,6 +1,9 @@
 //! Leighton-Micali one-time signatures (LM-OTS).
 
-use core::ops::{Add, Div, Mul};
+use core::{
+    fmt::Debug,
+    ops::{Add, Div, Mul},
+};
 use digest::{
     Digest, Output,
     array::ArraySize,
@@ -13,7 +16,7 @@ use zerocopy::{
     ByteEq, ByteHash, FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned, big_endian,
 };
 
-use crate::TypeCode;
+use crate::{Sha256_192, Shake256_192, Shake256_256, TypeCode};
 
 const D_PBLC: u16 = 0x8080;
 const D_MESG: u16 = 0x8181;
@@ -113,6 +116,7 @@ macro_rules! impl_scheme {
                 self.digest(chain_index, hash_index, element)
             }
 
+            #[allow(clippy::integer_division_remainder_used)]
             fn encode(message: &Element<Self>) -> impl Iterator<Item = u8> {
                 wots::encode::<{ <$width>::U8 }>(
                     message,
@@ -143,25 +147,73 @@ impl_scheme!(U2, U4, U12);
 impl_scheme!(U4, U2, U30);
 impl_scheme!(U8, U1, U255);
 
-impl<const W: u8> TypeCode for LmOts<sha2::Sha256, W> {
-    const TYPECODE: u32 = match W {
-        1 => 1,
-        2 => 2,
-        4 => 3,
-        8 => 4,
-        _ => panic!("Invalid W parameter"),
+macro_rules! impl_typecode {
+    ($digest:ty, $first_typecode:literal) => {
+        impl<const W: u8> TypeCode for LmOts<$digest, W> {
+            const TYPECODE: u32 = $first_typecode
+                + match W {
+                    1 => 0,
+                    2 => 1,
+                    4 => 2,
+                    8 => 3,
+                    _ => panic!("Invalid W parameter"),
+                };
+        }
     };
 }
+
+impl_typecode!(sha2::Sha256, 0x01);
+impl_typecode!(Sha256_192, 0x05);
+impl_typecode!(Shake256_256, 0x09);
+impl_typecode!(Shake256_192, 0x0d);
+
+/// LMOTS_SHA256_N24_W1.
+pub type LmOtsSha256N24W1 = LmOts<Sha256_192, 1>;
+/// LMOTS_SHA256_N24_W2.
+pub type LmOtsSha256N24W2 = LmOts<Sha256_192, 2>;
+/// LMOTS_SHA256_N24_W4.
+pub type LmOtsSha256N24W4 = LmOts<Sha256_192, 4>;
+/// LMOTS_SHA256_N24_W8.
+pub type LmOtsSha256N24W8 = LmOts<Sha256_192, 8>;
+
+/// LMOTS_SHAKE_N32_W1.
+pub type LmOtsShakeN32W1 = LmOts<Shake256_256, 1>;
+/// LMOTS_SHAKE_N32_W2.
+pub type LmOtsShakeN32W2 = LmOts<Shake256_256, 2>;
+/// LMOTS_SHAKE_N32_W4.
+pub type LmOtsShakeN32W4 = LmOts<Shake256_256, 4>;
+/// LMOTS_SHAKE_N32_W8.
+pub type LmOtsShakeN32W8 = LmOts<Shake256_256, 8>;
+
+/// LMOTS_SHAKE_N24_W1.
+pub type LmOtsShakeN24W1 = LmOts<Shake256_192, 1>;
+/// LMOTS_SHAKE_N24_W2.
+pub type LmOtsShakeN24W2 = LmOts<Shake256_192, 2>;
+/// LMOTS_SHAKE_N24_W4.
+pub type LmOtsShakeN24W4 = LmOts<Shake256_192, 4>;
+/// LMOTS_SHAKE_N24_W8.
+pub type LmOtsShakeN24W8 = LmOts<Shake256_192, 8>;
 
 /// An LM-OTS signature in RFC 8554.
 #[repr(C)]
 #[derive(Immutable, FromBytes, IntoBytes, Unaligned, KnownLayout, ByteEq, ByteHash)]
 pub struct Signature<S: Scheme> {
+    /// The LM-OTS typecode.
     pub typecode: big_endian::U32,
     /// The LM-OTS randomizer C.
     pub randomizer: Element<S>,
     /// The LM-OTS chain elements Y.
     pub signature: wots::Signature<S>,
+}
+
+impl<S: Scheme> Debug for Signature<S> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Signature")
+            .field("typecode", &self.typecode.get())
+            .field("randomizer", &self.randomizer)
+            .field("signature", &self.signature)
+            .finish()
+    }
 }
 
 impl<S: Scheme> Clone for Signature<S> {
@@ -210,7 +262,7 @@ where
     fn to_bytes(&self) -> Self::Repr {
         *self
     }
-    
+
     fn encoded_len(&self) -> usize {
         size_of::<Self>()
     }
@@ -222,18 +274,28 @@ where
 /// from the same inputs would let you reuse a one-time key.
 #[derive(zeroize::ZeroizeOnDrop)]
 pub struct SigningKey<S: Scheme> {
-    pub private_seed: Element<S>,
+    /// The private key element.
+    pub priavte_key: Element<S>,
+    /// The verifying key derived from the private key and seed.
     #[zeroize(skip)]
     pub verifying_key: VerifyingKey<S>,
 }
 
+impl<S: Scheme<Seed: Debug>> Debug for SigningKey<S> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SigningKey")
+            .field("verifying_key", &self.verifying_key)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<S: Scheme> SigningKey<S> {
     /// Creates a key from a uniformly random secret seed and public identifier.
-    pub fn new(private_seed: Element<S>, public_seed: S::Seed) -> Self {
+    pub fn new(priavte_key: Element<S>, public_seed: S::Seed) -> Self {
         let scheme = S::from(&public_seed);
-        let root = scheme.verifying_key(&private_seed);
+        let root = scheme.verifying_key(&priavte_key);
         Self {
-            private_seed,
+            priavte_key,
             verifying_key: VerifyingKey {
                 seed: public_seed,
                 root,
@@ -246,6 +308,10 @@ impl<S: Scheme + MessageDigest + TypeCode> SigningKey<S> {
     /// Consumes the key and signs a message with a fresh randomizer.
     ///
     /// The key is not consumed if the RNG fails.
+    ///
+    /// # Errors
+    ///
+    /// If the RNG fails, returns the RNG error and the key.
     pub fn sign<R: TryCryptoRng + ?Sized>(
         self,
         rng: &mut R,
@@ -257,7 +323,7 @@ impl<S: Scheme + MessageDigest + TypeCode> SigningKey<S> {
         }
         let scheme = S::from(&self.verifying_key.seed);
         let digest = scheme.message_digest(&[message], &randomizer, &self.verifying_key.root);
-        let signature = scheme.sign(&self.private_seed, &digest);
+        let signature = scheme.sign(&self.priavte_key, &digest);
         Ok(Signature {
             typecode: S::TYPECODE.into(),
             randomizer,
@@ -267,14 +333,18 @@ impl<S: Scheme + MessageDigest + TypeCode> SigningKey<S> {
 }
 
 impl<S: Scheme + MessageDigest + TypeCode> MultipartVerifier<Signature<S>> for VerifyingKey<S> {
-    fn multipart_verify(&self, msg: &[&[u8]], signature: &Signature<S>) -> Result<(), signature::Error> {
+    fn multipart_verify(
+        &self,
+        msg: &[&[u8]],
+        signature: &Signature<S>,
+    ) -> Result<(), Error> {
         if signature.typecode.get() != S::TYPECODE {
             return Err(Error::new());
         }
         let scheme = S::from(&self.seed);
         let digest = scheme.message_digest(msg, &signature.randomizer, &self.root);
         if scheme.verifying_key_from_signature(&digest, &signature.signature) != self.root {
-            return Err(Error::new())
+            return Err(Error::new());
         }
         Ok(())
     }
