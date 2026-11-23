@@ -1,76 +1,115 @@
 //! Hierarchical signatures built from one to eight LMS trees.
 
-use crate::{LmsParameters, TypeCode};
-use hbss::wots::{Element, MerkleScheme, Scheme, VerifyingKey};
+use crate::LmsParameters;
+use digest::common::Iv;
+use hbss::{
+    storage::CacheCompatible,
+    wots::{Element, MerkleScheme},
+};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned, big_endian};
+use zeroize::ZeroizeOnDrop;
 
 /// The LMS schemes in an HSS hierarchy, ordered from root to leaf.
 pub trait Hypertree {
     /// Number of signed child public keys (`Nspk` in RFC 8554).
     const N: u32;
-    /// The LMS scheme at the root of this hierarchy.
-    type First: MerkleScheme + LmsParameters;
-    /// The tuple of remaining LMS schemes, or `()` for a single-level hierarchy.
-    type Rest;
-    /// The LMS message signature for a single level, or a [`SignatureLink`]
-    /// followed recursively by the signatures at the remaining levels.
-    type Signature;
+    /// The bottom LMS scheme, which signs the message.
+    type Leaf: MerkleScheme + LmsParameters;
+    /// The LMS schemes above `Leaf`, or `()` for a single-level hierarchy.
+    type Trunk;
+    /// A tuple of private signing keys above `Leaf`, ordered from root to leaf.
+    type UpperSigningKeys: ZeroizeOnDrop;
+    /// The cached sequence of signatures over child public keys, in root-to-leaf order.
+    type SignedPublicKeys;
 }
 
 macro_rules! impl_hypertree {
-    ($first:ident) => {
-        impl<$first: MerkleScheme + LmsParameters> Hypertree for ($first,) {
+    ($leaf:ident) => {
+        impl<$leaf: MerkleScheme + LmsParameters> Hypertree for ($leaf,) {
             const N: u32 = 0;
-            type First = $first;
-            type Rest = ();
-            type Signature = LmsSignature<$first>;
+            type Leaf = $leaf;
+            type Trunk = ();
+            type UpperSigningKeys = ();
+            type SignedPublicKeys = ();
         }
     };
-    ($first:ident, $child:ident $(, $rest:ident)*) => {
-        impl<$first, $child, $($rest,)*> Hypertree for ($first, $child, $($rest,)*)
+    ($($parent:ident),+; $leaf:ident) => {
+        impl<$($parent,)+ $leaf> Hypertree for ($($parent,)+ $leaf)
         where
-            $first: MerkleScheme + LmsParameters,
-            $child: MerkleScheme + LmsParameters,
-            $($rest: MerkleScheme + LmsParameters,)*
+            $($parent: MerkleScheme + LmsParameters,)+
+            $leaf: MerkleScheme + LmsParameters,
         {
-            const N: u32 = 1 + <Self::Rest as Hypertree>::N;
-            type First = $first;
-            type Rest = ($child, $($rest,)*);
-            type Signature = SignatureLink<$first, Self::Rest>;
+            const N: u32 = 1 + <Self::Trunk as Hypertree>::N;
+            type Leaf = $leaf;
+            type Trunk = ($($parent,)+);
+            type UpperSigningKeys = ($(UpperSigningKey<$parent>,)+);
+            type SignedPublicKeys = SignatureLink<Self::Trunk, $leaf>;
         }
-
-        impl_hypertree!($child $(, $rest)*);
     };
 }
 
-impl_hypertree!(S1, S2, S3, S4, S5, S6, S7, S8);
+impl_hypertree!(S1);
+impl_hypertree!(S1; S2);
+impl_hypertree!(S1, S2; S3);
+impl_hypertree!(S1, S2, S3; S4);
+impl_hypertree!(S1, S2, S3, S4; S5);
+impl_hypertree!(S1, S2, S3, S4, S5; S6);
+impl_hypertree!(S1, S2, S3, S4, S5, S6; S7);
+impl_hypertree!(S1, S2, S3, S4, S5, S6, S7; S8);
+
+/// The signing state for the active HSS branch.
+#[derive(Debug, ZeroizeOnDrop)]
+pub struct SigningKey<H: Hypertree<Leaf: MerkleScheme<Height: CacheCompatible>>> {
+    /// Upper LMS keys used to sign replacement child trees.
+    pub upper_signing_keys: H::UpperSigningKeys,
+    /// The signed child public keys for the active branch.
+    #[zeroize(skip)]
+    pub signed_public_keys: H::SignedPublicKeys,
+    /// The bottom LMS key, including its signing index and traversal cache.
+    pub message_signing_key: crate::SigningKey<H::Leaf>,
+}
+
+/// Private signing state for one upper-level LMS tree.
+#[derive(Debug, ZeroizeOnDrop)]
+pub struct UpperSigningKey<S: MerkleScheme + LmsParameters> {
+    /// Secret seed used to derive this tree's LM-OTS private keys.
+    pub private_seed: Element<S>,
+    /// Public identifier of this tree.
+    #[zeroize(skip)]
+    pub identifier: Iv<S>,
+    /// Index of the next unused LM-OTS leaf.
+    #[zeroize(skip)]
+    pub next_leaf: u32,
+}
 
 /// An HSS signature containing the child keys and their LMS signatures.
 ///
 /// When decoding, check that `n` equals `H::N` before verifying the signature.
 #[repr(C)]
-#[derive(FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned)]
+#[derive(Debug, FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned)]
 pub struct Signature<H: Hypertree> {
     /// Number of signed child public keys.
     pub n: big_endian::U32,
-    /// The signature chain ending with the LMS signature over the message.
-    pub signatures: H::Signature,
+    /// Upper-level signatures and signed child public keys.
+    pub signed_public_keys: H::SignedPublicKeys,
+    /// The bottom LMS signature over the message.
+    pub signature: crate::Signature<H::Leaf>,
 }
 
-/// An LMS signature over a child public key, followed by the child's signature chain.
+/// The signed public keys above a level, followed by the signed key for that level.
 #[repr(C)]
-#[derive(FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned)]
-pub struct SignatureLink<S: MerkleScheme + LmsParameters, Child: Hypertree> {
-    /// The parent LMS signature over `public_key`.
-    pub signature: crate::Signature<S>,
+#[derive(Debug, FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned)]
+pub struct SignatureLink<Parent: Hypertree, Child: MerkleScheme + LmsParameters> {
+    /// The signed public keys from the root through the parent level.
+    pub previous: Parent::SignedPublicKeys,
+    /// The parent LMS signature over the child public key fields below.
+    pub signature: crate::Signature<Parent::Leaf>,
     /// Child LMS algorithm typecode.
     pub lms_typecode: big_endian::U32,
     /// Child LM-OTS algorithm typecode.
     pub lmots_typecode: big_endian::U32,
     /// Child tree identifier.
-    pub identifier: <Child::First as Scheme>::Seed,
+    pub identifier: Iv<Child>,
     /// Child tree root.
-    pub root: Element<Child::First>,
-    /// The child's signature chain, ending with the signature over the message.
-    pub remaining_signatures: Child::Signature,
+    pub root: Element<Child>,
 }

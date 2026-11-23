@@ -1,6 +1,6 @@
 use crate::tests::helpers::{SignatureVector, bytes_from_hex, check, patterned_bytes};
 use crate::{TypeCode, ots::LmOts};
-use digest::{Output, typenum::Unsigned};
+use digest::{Digest, Output, common::InnerIvInit, consts::U16, typenum::Unsigned};
 use hbss::wots::{Element, MessageDigest, Scheme};
 use sha2::Sha256;
 
@@ -179,7 +179,8 @@ const SHA256_W8: [TestVector; 2] = [
 #[test]
 fn sha256_w1() {
     for vector in &SHA256_W1 {
-        let mut scheme = LmOts::<Sha256, 1>::from(&vector.identifier);
+        let mut scheme =
+            LmOts::<Sha256, 1>::inner_iv_init(Sha256::new(), (&vector.identifier).into());
         scheme.address = vector.address;
         test_vector(scheme, vector);
     }
@@ -188,7 +189,8 @@ fn sha256_w1() {
 #[test]
 fn sha256_w2() {
     for vector in &SHA256_W2 {
-        let mut scheme = LmOts::<Sha256, 2>::from(&vector.identifier);
+        let mut scheme =
+            LmOts::<Sha256, 2>::inner_iv_init(Sha256::new(), (&vector.identifier).into());
         scheme.address = vector.address;
         test_vector(scheme, vector);
     }
@@ -197,7 +199,8 @@ fn sha256_w2() {
 #[test]
 fn sha256_w4() {
     for vector in &SHA256_W4 {
-        let mut scheme = LmOts::<Sha256, 4>::from(&vector.identifier);
+        let mut scheme =
+            LmOts::<Sha256, 4>::inner_iv_init(Sha256::new(), (&vector.identifier).into());
         scheme.address = vector.address;
         test_vector(scheme, vector);
     }
@@ -206,7 +209,8 @@ fn sha256_w4() {
 #[test]
 fn sha256_w8() {
     for vector in &SHA256_W8 {
-        let mut scheme = LmOts::<Sha256, 8>::from(&vector.identifier);
+        let mut scheme =
+            LmOts::<Sha256, 8>::inner_iv_init(Sha256::new(), (&vector.identifier).into());
         scheme.address = vector.address;
         test_vector(scheme, vector);
     }
@@ -214,7 +218,7 @@ fn sha256_w8() {
 
 fn test_vector<const W: u8>(mut scheme: LmOts<Sha256, W>, vector: &TestVector)
 where
-    LmOts<Sha256, W>: MessageDigest<Digest = sha2::Sha256, Seed = [u8; 16]>,
+    LmOts<Sha256, W>: MessageDigest<Inner = Sha256, IvSize = U16>,
 {
     let len = <LmOts<Sha256, W> as Scheme>::SignatureLength::USIZE;
     check::<LmOts<Sha256, W>, 32>(&scheme, &vector.expected, len);
@@ -266,7 +270,8 @@ where
     scheme.address ^= 1;
     let mut changed_identifier = vector.identifier;
     changed_identifier[0] ^= 1;
-    let mut changed_scheme = LmOts::<Sha256, W>::from(&changed_identifier);
+    let mut changed_scheme =
+        LmOts::<Sha256, W>::inner_iv_init(Sha256::new(), (&changed_identifier).into());
     changed_scheme.address = scheme.address;
     assert_ne!(
         changed_scheme.verifying_key_from_signature(&message, &signature),
@@ -278,15 +283,15 @@ fn check_lms_root<const W: u8>(
     scheme: &LmOts<Sha256, W>,
     identifier: &[u8; 16],
     signature: &hbss::wots::Signature<LmOts<Sha256, W>>,
-    randomizer: &Output<sha2::Sha256>,
+    randomizer: &Output<Sha256>,
     message: &[u8],
     root: &str,
 ) where
-    LmOts<Sha256, W>: Scheme<Digest = sha2::Sha256>,
+    LmOts<Sha256, W>: Scheme<Inner = Sha256>,
 {
     // RFC 8554 Appendix F, Test Case 2: verify the top-level LMS signature
     // against the published root, treating its signed bytes as an LMS message.
-    type S<const W: u8> = crate::LmsSha256M32H10<W>;
+    type S<const W: u8> = crate::lms::LmsSha256M32H10<W>;
     let authentication_path = [
         "b326493313053ced3876db9d237148181b7173bc7d042cefb4dbe94d2e58cd21",
         "a769db4657a103279ba8ef3a629ca84ee836172a9c50e51f45581741cf808315",
@@ -299,7 +304,7 @@ fn check_lms_root<const W: u8>(
         "6703d26d14752f34c1c0d2c4247581c18c2cf4de48e9ce949be7c888e9caebe4",
         "a415e291fd107d21dc1f084b1158208249f28f4f7c7e931ba7b3bd0d824a4570",
     ]
-    .map(|sibling| Output::<sha2::Sha256>::from(bytes_from_hex::<32>(sibling)));
+    .map(|sibling| Output::<Sha256>::from(bytes_from_hex::<32>(sibling)));
     let signature = crate::Signature::<S<W>> {
         index: scheme.address.into(),
         ots_signature: crate::ots::Signature {
@@ -310,8 +315,8 @@ fn check_lms_root<const W: u8>(
         typecode: S::<W>::TYPECODE.into(),
         authentication_path: authentication_path.into(),
     };
-    let key = crate::VerifyingKey::<S<W>> {
-        seed: *identifier,
+    let key = crate::lms::VerifyingKey::<S<W>> {
+        seed: (*identifier).into(),
         root: bytes_from_hex::<32>(root).into(),
     };
     use signature::Verifier;

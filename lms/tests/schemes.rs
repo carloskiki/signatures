@@ -2,7 +2,9 @@
 
 use core::convert::Infallible;
 use digest::{
-    consts::{U0, U1, U2, U3, U24, U31},
+    Digest,
+    common::{InnerIvInit, Iv},
+    consts::{U0, U1, U2, U3, U16, U24, U31},
     typenum::Unsigned,
 };
 use hbss::{
@@ -11,8 +13,12 @@ use hbss::{
     wots::{self, MerkleScheme, MessageDigest, Scheme},
 };
 use lms_signature::{
-    Lms, LmsParameters, LmsSha256M32H5, LmsSha256M32H10, LmsSha256M32H15, LmsSha256M32H20,
-    LmsSha256M32H25, Signature, SigningKey, TypeCode, VerifyingKey, ots::LmOts,
+    LmsParameters, Signature, SigningKey, TypeCode,
+    lms::{
+        Lms, LmsSha256M32H5, LmsSha256M32H10, LmsSha256M32H15, LmsSha256M32H20, LmsSha256M32H25,
+        VerifyingKey,
+    },
+    ots::LmOts,
 };
 use signature::{
     Keypair, MultipartVerifier, RandomizedMultipartSignerMut, RandomizedSignerMut,
@@ -78,7 +84,7 @@ fn standalone_lmots_signing() {
     assert_eq!(&signature.as_ref()[4..36], &signature.randomizer[..]);
     assert_eq!(signature.randomizer.as_slice(), &[0xa5; 32]);
 
-    let scheme = LmOts::<Sha256, 4>::from(&identifier);
+    let scheme = LmOts::<Sha256, 4>::inner_iv_init(Sha256::new(), (&identifier).into());
     let digest = scheme.message_digest(PARTS, &signature.randomizer, &Default::default());
     assert_eq!(
         scheme.verifying_key_from_signature(&digest, &signature.signature),
@@ -94,7 +100,7 @@ fn hash(value: &impl Hash) -> u64 {
 
 fn check<const W: u8>()
 where
-    LmOts<sha2::Sha256, W>: Scheme<Digest = sha2::Sha256>,
+    LmOts<sha2::Sha256, W>: Scheme<Inner = sha2::Sha256>,
     Signature<LmsSha256M32H5<W>>: Copy
         + Eq
         + Ord
@@ -245,9 +251,9 @@ fn sha256_w8() {
     check::<8>();
 }
 
-fn check_tree<S: MerkleScheme<Seed = [u8; 16]> + MessageDigest>() {
-    let seed = [0x24; 16];
-    let mut scheme = S::from(&seed);
+fn check_tree<S: MerkleScheme<IvSize = U16> + MessageDigest>() {
+    let seed = Iv::<S>::from([0x24; 16]);
+    let mut scheme = S::inner_iv_init(S::Inner::new(), &seed);
     let mut secret = wots::Element::<S>::default();
     secret.fill(0x42);
     let mut randomizer = wots::Element::<S>::default();
@@ -257,7 +263,7 @@ fn check_tree<S: MerkleScheme<Seed = [u8; 16]> + MessageDigest>() {
         scheme.leaf(leaf);
         let message = scheme.message_digest(PARTS, &randomizer, &root);
         let signature = scheme.sign(&secret, &message);
-        let mut verifier = S::from(&seed);
+        let mut verifier = S::inner_iv_init(S::Inner::new(), &seed);
         verifier.index(u64::from(leaf));
         assert_eq!(verifier.message_digest(PARTS, &randomizer, &root), message);
         let reconstructed = wots::root::<S>(
@@ -290,7 +296,6 @@ fn generic_digests() {
 fn parameter_sets_and_traits() {
     fn traits<S: MerkleScheme<Height: CacheCompatible> + LmsParameters>()
     where
-        S::Seed: Clone + Eq + Ord + Hash + core::fmt::Debug,
         Signature<S>: Copy + Eq + Ord + Hash + core::fmt::Debug + SignatureEncoding,
     {
         fn public<T: Clone + Eq + Ord + Hash + core::fmt::Debug>() {}

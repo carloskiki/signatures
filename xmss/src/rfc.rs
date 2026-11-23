@@ -11,6 +11,7 @@ use core::{
 use sha2::digest::{
     Digest, Output, OutputSizeUser, XofFixedWrapper,
     array::{Array, ArraySize},
+    common::{InnerIvInit, InnerUser, Iv, IvSizeUser},
     const_oid::{AssociatedOid, ObjectIdentifier},
     consts::{U1, U2, U3, U4, U5, U6, U7, U8, U10, U12, U16, U20, U32, U64},
     typenum::{
@@ -43,9 +44,22 @@ impl<D: OutputSizeUser, H, L> Rfc<D, H, L> {
 }
 
 impl<D: Digest, H, L> From<&Output<D>> for Rfc<D, H, L> {
-    // RFC 8391, Section 5.1 (PRF initialization).
     fn from(seed: &Output<D>) -> Self {
-        let mut digest = D::new();
+        Self::inner_iv_init(D::new(), seed)
+    }
+}
+
+impl<D: OutputSizeUser, H, L> InnerUser for Rfc<D, H, L> {
+    type Inner = D;
+}
+
+impl<D: OutputSizeUser, H, L> IvSizeUser for Rfc<D, H, L> {
+    type IvSize = D::OutputSize;
+}
+
+impl<D: Digest, H, L> InnerIvInit for Rfc<D, H, L> {
+    // RFC 8391, Section 5.1 (PRF initialization).
+    fn inner_iv_init(mut digest: D, seed: &Iv<Self>) -> Self {
         let mut prefix = Output::<D>::default();
         prefix[D::OutputSize::USIZE - 1] = 3;
         digest.update(&prefix[D::OutputSize::USIZE - Self::PREFIX_LEN..]);
@@ -172,9 +186,6 @@ where
     D::OutputSize: Mul<U2, Output: Add<U3, Output: ArraySize>>,
     Sum<Prod<D::OutputSize, U2>, U3>: Len<Output: ArraySize>,
 {
-    type Digest = D;
-    type Seed = Output<D>;
-
     const W: u8 = 4;
     type SignatureLength = Sum<Prod<D::OutputSize, U2>, U3>;
 

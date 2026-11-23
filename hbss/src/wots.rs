@@ -8,58 +8,29 @@
 //! [`lms`]: https://docs.rs/lms-signature/latest/lms_signature/
 //! [`slh-dsa`]: https://docs.rs/slh-dsa/latest/slh_dsa/
 
-use core::{
-    cmp::Ordering,
-    fmt::Debug,
-    hash::{Hash, Hasher},
-    ops::{Mul, Sub},
-};
+use core::ops::{Mul, Sub};
 
 use digest::{
     Digest, Output,
     array::{Array, ArraySize},
+    common::{InnerIvInit, InnerUser, Iv},
     consts::{U1, U64},
     typenum::{IsLessOrEqual, True, Unsigned},
 };
 
-#[cfg(feature = "spki")]
-use crate::Spki;
-
-#[cfg(feature = "spki")]
-use spki::{
-    AlgorithmIdentifier, AssociatedAlgorithmIdentifier, Error as KeyError, Result as KeyResult,
-    SubjectPublicKeyInfoRef,
-    der::{self, EncodeValue, Tagged, Writer},
-};
-
-#[cfg(all(feature = "spki", feature = "alloc"))]
-use {
-    alloc::vec,
-    spki::{
-        Document, DynAssociatedAlgorithmIdentifier, EncodePublicKey,
-        der::{Encode, FixedTag, Header, Length, SliceWriter, Tag},
-    },
-};
-
 /// A message, key, or chain element of a WOTS scheme.
-pub type Element<S> = Output<<S as Scheme>::Digest>;
+pub type Element<S> = Output<<S as InnerUser>::Inner>;
 
 /// Winternitz one time signature.
 pub type Signature<S> = Array<Element<S>, <S as Scheme>::SignatureLength>;
 
-/// A WOTS scheme.
-pub trait Scheme: Sized + for<'a> From<&'a Self::Seed> {
-    /// Digest whose output is used for messages, keys, and chain elements.
-    type Digest: Digest;
-
+/// A WOTS scheme initialized with a digest and its public seed.
+pub trait Scheme: InnerIvInit<Inner: Digest> {
     /// The number of bits in a message digit (1, 2, 4, or 8).
     const W: u8;
 
     /// The number of chain elements in a signature, at most 65,536.
     type SignatureLength: ArraySize;
-
-    /// The seed from which the scheme is derived.
-    type Seed;
 
     /// The chain function of the WOTS scheme. It takes a chain index, a hash index, and an input
     /// element, and returns the output of the chain function.
@@ -154,12 +125,12 @@ pub trait MerkleScheme: Scheme {
 /// above the bottom layer; an empty iterator returns `node` unchanged. The iterator
 /// must contain at most `S::Layers` entries.
 pub fn root<'a, S: MerkleScheme>(
-    seed: &S::Seed,
+    seed: &Iv<S>,
     index: u64,
     node: &Element<S>,
     signatures: impl ExactSizeIterator<Item = (&'a Signature<S>, &'a [Element<S>])>,
 ) -> Element<S> {
-    let mut scheme = S::from(seed);
+    let mut scheme = S::inner_iv_init(S::Inner::new(), seed);
     scheme.index(index);
     let base_layer = S::Layers::USIZE.saturating_sub(signatures.len());
     let mask = (1u64 << S::Height::USIZE) - 1;
@@ -228,148 +199,6 @@ fn kernel<S: Scheme>(
         })
 }
 
-/// The verifying key for a WOTS scheme.
-#[repr(C)]
-pub struct VerifyingKey<S: Scheme> {
-    /// The public seed from which all digests are derived.
-    pub seed: S::Seed,
-    /// The root of the WOTS tree.
-    pub root: Element<S>,
-}
-
-impl<S: Scheme<Seed: Clone>> Clone for VerifyingKey<S> {
-    fn clone(&self) -> Self {
-        Self {
-            root: self.root.clone(),
-            seed: self.seed.clone(),
-        }
-    }
-}
-
-impl<S> Copy for VerifyingKey<S>
-where
-    S: Scheme<Seed: Copy>,
-    Element<S>: Copy,
-{
-}
-
-impl<S: Scheme<Seed: Debug>> Debug for VerifyingKey<S> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("VerifyingKey")
-            .field("root", &self.root)
-            .field("seed", &self.seed)
-            .finish()
-    }
-}
-
-impl<S: Scheme<Seed: PartialEq>> PartialEq for VerifyingKey<S> {
-    fn eq(&self, other: &Self) -> bool {
-        self.root == other.root && self.seed == other.seed
-    }
-}
-
-impl<S: Scheme<Seed: Eq>> Eq for VerifyingKey<S> {}
-
-impl<S: Scheme<Seed: PartialOrd>> PartialOrd for VerifyingKey<S> {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        match self.root.cmp(&other.root) {
-            Ordering::Equal => self.seed.partial_cmp(&other.seed),
-            ordering => Some(ordering),
-        }
-    }
-}
-
-impl<S: Scheme<Seed: Ord>> Ord for VerifyingKey<S> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.root
-            .cmp(&other.root)
-            .then_with(|| self.seed.cmp(&other.seed))
-    }
-}
-
-impl<S: Scheme<Seed: Hash>> Hash for VerifyingKey<S> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.root.hash(state);
-        self.seed.hash(state);
-    }
-}
-
-#[cfg(feature = "spki")]
-impl<S: Scheme + AssociatedAlgorithmIdentifier> AssociatedAlgorithmIdentifier for VerifyingKey<S> {
-    type Params = S::Params;
-
-    const ALGORITHM_IDENTIFIER: AlgorithmIdentifier<Self::Params> = S::ALGORITHM_IDENTIFIER;
-}
-
-#[cfg(feature = "spki")]
-impl<S: Spki + AssociatedAlgorithmIdentifier> TryFrom<SubjectPublicKeyInfoRef<'_>>
-    for VerifyingKey<S>
-{
-    type Error = KeyError;
-
-    fn try_from(info: SubjectPublicKeyInfoRef<'_>) -> KeyResult<Self> {
-        struct ParameterWriter<'a>(&'a [u8]);
-
-        impl Writer for ParameterWriter<'_> {
-            fn write(&mut self, bytes: &[u8]) -> der::Result<()> {
-                self.0 = self.0.strip_prefix(bytes).ok_or(der::ErrorKind::Failed)?;
-                Ok(())
-            }
-        }
-
-        let expected = S::ALGORITHM_IDENTIFIER;
-        info.algorithm.assert_algorithm_oid(expected.oid)?;
-        match (expected.parameters, info.algorithm.parameters) {
-            (None, None) => {}
-            (Some(expected), Some(actual)) if expected.tag() == actual.tag() => {
-                let mut writer = ParameterWriter(actual.value());
-                expected
-                    .encode_value(&mut writer)
-                    .map_err(|_| KeyError::KeyMalformed)?;
-                if !writer.0.is_empty() {
-                    return Err(KeyError::KeyMalformed);
-                }
-            }
-            _ => return Err(KeyError::KeyMalformed),
-        }
-
-        S::decode_key(info.subject_public_key).ok_or(KeyError::KeyMalformed)
-    }
-}
-
-#[cfg(all(feature = "spki", feature = "alloc"))]
-impl<S: Spki> FixedTag for VerifyingKey<S> {
-    const TAG: Tag = Tag::BitString;
-}
-
-#[cfg(all(feature = "spki", feature = "alloc"))]
-impl<S: Spki> EncodeValue for VerifyingKey<S> {
-    fn value_len(&self) -> der::Result<Length> {
-        S::key_len(self) + Length::ONE
-    }
-
-    fn encode_value(&self, writer: &mut impl Writer) -> der::Result<()> {
-        writer.write_byte(0)?;
-        S::encode_key(self, writer)
-    }
-}
-
-#[cfg(all(feature = "spki", feature = "alloc"))]
-impl<S: Spki + AssociatedAlgorithmIdentifier> EncodePublicKey for VerifyingKey<S> {
-    fn to_public_key_der(&self) -> KeyResult<Document> {
-        let algorithm = self.algorithm_identifier()?;
-        let value_len = (algorithm.encoded_len()? + self.encoded_len()?)?;
-        let mut bytes = vec![0; usize::try_from(value_len.for_tlv(Tag::Sequence)?)?];
-        let mut writer = SliceWriter::new(&mut bytes);
-        Header::new(Tag::Sequence, value_len).encode(&mut writer)?;
-        algorithm.encode(&mut writer)?;
-        self.encode(&mut writer)?;
-        let written = writer.finish()?.len();
-        bytes.truncate(written);
-        Ok(Document::try_from(bytes)?)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,15 +227,21 @@ mod tests {
 
     struct TestScheme;
 
-    impl From<&()> for TestScheme {
-        fn from(_: &()) -> Self {
+    impl InnerUser for TestScheme {
+        type Inner = TestDigest;
+    }
+
+    impl digest::common::IvSizeUser for TestScheme {
+        type IvSize = digest::consts::U0;
+    }
+
+    impl InnerIvInit for TestScheme {
+        fn inner_iv_init(_: TestDigest, _: &Iv<Self>) -> Self {
             Self
         }
     }
 
     impl Scheme for TestScheme {
-        type Digest = TestDigest;
-        type Seed = ();
         type SignatureLength = U1;
         const W: u8 = 1;
 

@@ -5,10 +5,11 @@ use core::{marker::PhantomData, ops::Mul};
 use digest::{
     Digest,
     array::ArraySize,
-    consts::{U1, U5, U10, U15, U20, U25, U64},
+    common::{InnerIvInit, InnerUser, Iv, IvSizeUser},
+    consts::{U1, U5, U10, U15, U16, U20, U25, U64},
     typenum::{IsLessOrEqual, True, Unsigned},
 };
-pub use hbss::wots::VerifyingKey;
+pub use hbss::VerifyingKey;
 use hbss::wots::{Element, MerkleScheme, MessageDigest, Scheme};
 
 const D_LEAF: u16 = 0x8282;
@@ -28,9 +29,23 @@ pub struct Lms<D, H, const W: u8> {
 
 impl<D: Digest, H: Unsigned, const W: u8> From<&[u8; 16]> for Lms<D, H, W> {
     fn from(identifier: &[u8; 16]) -> Self {
+        Self::inner_iv_init(D::new(), identifier.into())
+    }
+}
+
+impl<D, H, const W: u8> InnerUser for Lms<D, H, W> {
+    type Inner = D;
+}
+
+impl<D, H, const W: u8> IvSizeUser for Lms<D, H, W> {
+    type IvSize = U16;
+}
+
+impl<D: Digest, H: Unsigned, const W: u8> InnerIvInit for Lms<D, H, W> {
+    fn inner_iv_init(digest: D, identifier: &Iv<Self>) -> Self {
         const { assert!(H::USIZE < 32, "LMS node addresses must fit in u32") };
         Self {
-            ots: LmOts::from(identifier),
+            ots: LmOts::inner_iv_init(digest, identifier),
             height: PhantomData,
         }
     }
@@ -38,10 +53,8 @@ impl<D: Digest, H: Unsigned, const W: u8> From<&[u8; 16]> for Lms<D, H, W> {
 
 impl<D: Digest + Clone, H: Unsigned, const W: u8> Scheme for Lms<D, H, W>
 where
-    LmOts<D, W>: Scheme<Digest = D>,
+    LmOts<D, W>: Scheme<Inner = D>,
 {
-    type Digest = D;
-    type Seed = [u8; 16];
     type SignatureLength = <LmOts<D, W> as Scheme>::SignatureLength;
     const W: u8 = W;
 
@@ -70,7 +83,7 @@ where
 
 impl<D: Digest + Clone, H, const W: u8> MerkleScheme for Lms<D, H, W>
 where
-    LmOts<D, W>: Scheme<Digest = D>,
+    LmOts<D, W>: Scheme<Inner = D>,
     H: ArraySize + Mul<U1, Output: IsLessOrEqual<U64, Output = True>>,
 {
     type Height = H;
@@ -116,7 +129,7 @@ where
 
 impl<D: Digest + Clone, H: Unsigned, const W: u8> MessageDigest for Lms<D, H, W>
 where
-    LmOts<D, W>: MessageDigest<Digest = D>,
+    LmOts<D, W>: MessageDigest<Inner = D>,
 {
     fn message_digest(
         &self,
@@ -144,7 +157,7 @@ macro_rules! impl_parameters {
 
         impl<H: Unsigned, const W: u8> LmsParameters for Lms<$digest, H, W>
         where
-            LmOts<$digest, W>: Scheme<Digest = $digest>,
+            LmOts<$digest, W>: Scheme<Inner = $digest>,
         {
             type Ots = LmOts<$digest, W>;
         }

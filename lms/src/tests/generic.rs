@@ -1,6 +1,10 @@
 use super::helpers::{SignatureVector, bytes_from_hex, check, patterned_bytes};
 use crate::ots::LmOts;
-use digest::{Digest, Output, consts::U24};
+use digest::{
+    Digest, Output,
+    common::InnerIvInit,
+    consts::{U16, U24},
+};
 use hbss::{TruncateWrapper, wots::MessageDigest};
 
 // Reference values generated independently with Python hashlib, including
@@ -11,10 +15,10 @@ fn check_digest<D: Digest + Clone, const N: usize, const W: u8>(
     signature_hash: &'static str,
     public_key: &'static str,
 ) where
-    LmOts<D, W>: MessageDigest<Digest = D, Seed = [u8; 16]>,
+    LmOts<D, W>: MessageDigest<Inner = D, IvSize = U16>,
     Output<D>: From<[u8; N]>,
 {
-    let mut scheme = LmOts::<D, W>::from(&patterned_bytes(1, 0));
+    let mut scheme = LmOts::<D, W>::inner_iv_init(D::new(), (&patterned_bytes(1, 0)).into());
     scheme.address = 0x01234567;
     let message = scheme.message_digest(
         &[b"LM-OTS ", b"test message"],

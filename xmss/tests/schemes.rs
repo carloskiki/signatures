@@ -5,7 +5,7 @@ use hbss::{
     storage::CacheCompatible,
     wots::{self, Element, MerkleScheme, MessageDigest},
 };
-use sha2::digest::typenum::Unsigned;
+use sha2::digest::{Digest, common::Iv, typenum::Unsigned};
 use signature::{
     Error, MultipartVerifier, RandomizedMultipartSignerMut, RandomizedSignerMut, SignatureEncoding,
     SignerMut, Verifier,
@@ -51,14 +51,14 @@ impl TryCryptoRng for TestRng {}
 
 fn signing_key<S>() -> SigningKey<S>
 where
-    S: MerkleScheme<Height: CacheCompatible, Seed: Default + AsMut<[u8]> + AsRef<[u8]> + Clone>,
+    S: MerkleScheme<Height: CacheCompatible>,
 {
     let mut secret = Element::<S>::default();
     secret.fill(0x42);
     let mut prf_seed = Element::<S>::default();
     prf_seed.fill(0x19);
-    let mut seed = S::Seed::default();
-    seed.as_mut().fill(0x24);
+    let mut seed = Iv::<S>::default();
+    seed.fill(0x24);
     SigningKey::new(secret, prf_seed, seed)
 }
 
@@ -78,7 +78,7 @@ where
     // Compute the message digest at the signing address, then reconstruct from
     // the seed and index to check that root selects the address for every layer.
     let index = signature.index();
-    let mut addressed = S::from(&key.seed);
+    let mut addressed = S::inner_iv_init(S::Inner::new(), &key.seed);
     addressed.index(index);
     let digest = addressed.message_digest(PARTS, &signature.randomizer, &key.root);
     assert_eq!(
@@ -116,9 +116,7 @@ where
 
 fn signers_and_verifiers<S>()
 where
-    S: MerkleScheme<Height: CacheCompatible, Seed: Default + AsMut<[u8]> + AsRef<[u8]> + Clone>
-        + MessageDigest
-        + IndexSize,
+    S: MerkleScheme<Height: CacheCompatible> + MessageDigest + IndexSize,
     Signature<S>: SignatureEncoding<Repr = Signature<S>> + AsRef<[u8]> + Eq,
     for<'a> Signature<S>: TryFrom<&'a [u8], Error = Error>,
 {
@@ -168,9 +166,7 @@ where
 
 fn exhaustion<S>()
 where
-    S: MerkleScheme<Height: CacheCompatible, Seed: Default + AsMut<[u8]> + AsRef<[u8]> + Clone>
-        + MessageDigest
-        + IndexSize,
+    S: MerkleScheme<Height: CacheCompatible> + MessageDigest + IndexSize,
     Signature<S>: SignatureEncoding<Repr = Signature<S>> + AsRef<[u8]> + Eq,
     for<'a> Signature<S>: TryFrom<&'a [u8], Error = Error>,
 {
@@ -219,9 +215,7 @@ const fn hex<const N: usize>(encoded: &str) -> [u8; N] {
 // These are generated reference outputs, not vectors published in the standards.
 fn reference_vector<S>(expected_public_key: &[u8], expected_signature: &[u8])
 where
-    S: MerkleScheme<Height: CacheCompatible, Seed: Default + AsMut<[u8]> + AsRef<[u8]> + Clone>
-        + MessageDigest
-        + IndexSize,
+    S: MerkleScheme<Height: CacheCompatible> + MessageDigest + IndexSize,
     Signature<S>: SignatureEncoding<Repr = Signature<S>> + AsRef<[u8]> + Eq,
     for<'a> Signature<S>: TryFrom<&'a [u8], Error = Error>,
 {
@@ -230,7 +224,7 @@ where
     let mut key = signing_key::<S>();
     let n = Element::<S>::default().len();
     assert_eq!(key.verifying_key.root.as_slice(), &expected_public_key[..n]);
-    assert_eq!(key.verifying_key.seed.as_ref(), &expected_public_key[n..]);
+    assert_eq!(key.verifying_key.seed.as_slice(), &expected_public_key[n..]);
     let signature =
         Signature::<S>::try_from(expected_signature).expect("decode reference signature");
     key.verifying_key
@@ -247,8 +241,7 @@ where
 #[cfg(all(feature = "spki", feature = "alloc"))]
 fn public_key_encoding<S>(parameter_id: u32)
 where
-    S: hbss::Spki<Seed: Default + AsMut<[u8]> + AsRef<[u8]> + Clone + Eq + core::fmt::Debug>
-        + spki::AssociatedAlgorithmIdentifier,
+    S: hbss::Spki + spki::AssociatedAlgorithmIdentifier,
 {
     use spki::{
         EncodePublicKey, SubjectPublicKeyInfoRef,
@@ -258,8 +251,8 @@ where
     // No large tree is needed to test an official parameter set's encoding.
     let mut root = Element::<S>::default();
     root.fill(0x42);
-    let mut seed = S::Seed::default();
-    seed.as_mut().fill(0x24);
+    let mut seed = Iv::<S>::default();
+    seed.fill(0x24);
     let key = VerifyingKey::<S> { root, seed };
     let encoded = key.to_public_key_der().expect("encode SPKI");
     let info = SubjectPublicKeyInfoRef::from_der(encoded.as_bytes()).expect("parse SPKI");
@@ -269,7 +262,7 @@ where
         .expect("byte-aligned key");
     assert_eq!(&raw[..4], parameter_id.to_be_bytes());
     assert_eq!(&raw[4..4 + key.root.len()], key.root.as_slice());
-    assert_eq!(&raw[4 + key.root.len()..], key.seed.as_ref());
+    assert_eq!(&raw[4 + key.root.len()..], key.seed.as_slice());
     let decoded = VerifyingKey::<S>::try_from(info.clone()).expect("decode SPKI key");
     assert_eq!(key, decoded);
     assert_eq!(

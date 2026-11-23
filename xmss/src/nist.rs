@@ -11,6 +11,7 @@ use sha2::{
     Sha256,
     digest::{
         Digest, Output, OutputSizeUser, XofFixedWrapper,
+        common::{InnerIvInit, InnerUser, Iv, IvSizeUser},
         consts::{U1, U2, U3, U4, U5, U6, U8, U10, U12, U16, U20, U24, U32},
         typenum::Unsigned,
     },
@@ -29,17 +30,28 @@ pub struct Nist<Hash: OutputSizeUser, H, L>(
 
 impl<Hash: Digest, H, L> From<&Output<Hash>> for Nist<Hash, H, L> {
     fn from(seed: &Output<Hash>) -> Self {
-        Self(Rfc::from(seed), seed.clone())
+        Self::inner_iv_init(Hash::new(), seed)
+    }
+}
+
+impl<Hash: OutputSizeUser, H, L> InnerUser for Nist<Hash, H, L> {
+    type Inner = Hash;
+}
+
+impl<Hash: OutputSizeUser, H, L> IvSizeUser for Nist<Hash, H, L> {
+    type IvSize = Hash::OutputSize;
+}
+
+impl<Hash: Digest, H, L> InnerIvInit for Nist<Hash, H, L> {
+    fn inner_iv_init(digest: Hash, seed: &Iv<Self>) -> Self {
+        Self(Rfc::inner_iv_init(digest, seed), seed.clone())
     }
 }
 
 impl<Hash: Digest + Clone, H: Unsigned, L> Scheme for Nist<Hash, H, L>
 where
-    Rfc<Hash, H, L>: Scheme<Digest = Hash, Seed = Output<Hash>>,
+    Rfc<Hash, H, L>: Scheme<Inner = Hash>,
 {
-    type Digest = Hash;
-    type Seed = Output<Hash>;
-
     const W: u8 = <Rfc<Hash, H, L> as Scheme>::W;
     type SignatureLength = <Rfc<Hash, H, L> as Scheme>::SignatureLength;
 
@@ -82,7 +94,7 @@ where
 
 impl<Hash: Digest + Clone, H: Unsigned, L> MerkleScheme for Nist<Hash, H, L>
 where
-    Rfc<Hash, H, L>: MerkleScheme<Digest = Hash, Seed = Output<Hash>>,
+    Rfc<Hash, H, L>: MerkleScheme<Inner = Hash>,
 {
     type Height = <Rfc<Hash, H, L> as MerkleScheme>::Height;
     type Layers = <Rfc<Hash, H, L> as MerkleScheme>::Layers;
@@ -112,7 +124,7 @@ where
 
 impl<Hash: Digest + Clone, H: Unsigned, L> MessageDigest for Nist<Hash, H, L>
 where
-    Rfc<Hash, H, L>: MessageDigest<Digest = Hash, Seed = Output<Hash>>,
+    Rfc<Hash, H, L>: MessageDigest<Inner = Hash>,
 {
     fn message_digest(
         &self,

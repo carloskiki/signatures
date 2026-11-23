@@ -48,7 +48,7 @@ impl<W: MerkleScheme<Height: CacheCompatible>> TraversalCache<W> {
     /// Returns the current tree's authentication path and advances the traversal cache.
     /// Leaf indices must start at zero and advance sequentially, using the tree and key
     /// passed to `initialize`.
-    /// 
+    ///
     /// If the leaf index is out of bounds, returns `None` and leaves the cache unchanged.
     pub fn authentication_path(
         &mut self,
@@ -301,7 +301,11 @@ mod tests {
     use super::*;
     use crate::wots::Scheme;
     use core::{cell::Cell, marker::PhantomData, ops::Mul};
-    use digest::{FixedOutput, HashMarker, Output, OutputSizeUser, Update};
+    use digest::{
+        FixedOutput, HashMarker, Output, OutputSizeUser, Update,
+        common::{InnerIvInit, InnerUser, Iv, IvSizeUser},
+        consts::U0,
+    };
 
     type Node = Array<u8, U8>;
 
@@ -333,8 +337,16 @@ mod tests {
         height: PhantomData<H>,
     }
 
-    impl<H> From<&()> for TestScheme<H> {
-        fn from(_: &()) -> Self {
+    impl<H> InnerUser for TestScheme<H> {
+        type Inner = TestDigest;
+    }
+
+    impl<H> IvSizeUser for TestScheme<H> {
+        type IvSize = U0;
+    }
+
+    impl<H> InnerIvInit for TestScheme<H> {
+        fn inner_iv_init(_: TestDigest, _: &Iv<Self>) -> Self {
             Self {
                 index: 0,
                 leaf_selections: 0,
@@ -346,8 +358,6 @@ mod tests {
     }
 
     impl<H> Scheme for TestScheme<H> {
-        type Digest = TestDigest;
-        type Seed = ();
         type SignatureLength = U1;
         const W: u8 = 1;
 
@@ -429,7 +439,7 @@ mod tests {
     where
         H: CacheCompatible + Mul<U1, Output: IsLessOrEqual<U64, Output = True>>,
     {
-        let mut scheme = TestScheme::<H>::from(&());
+        let mut scheme = TestScheme::<H>::inner_iv_init(TestDigest, &[].into());
         let key = Node::default();
         let (mut cache, root) = TraversalCache::initialize(&mut scheme, &key);
         let count = 1usize << H::USIZE;
@@ -552,7 +562,7 @@ mod tests {
 
     #[test]
     fn root_and_path_leaves_last_used_address() {
-        let mut scheme = TestScheme::<U5>::from(&());
+        let mut scheme = TestScheme::<U5>::inner_iv_init(TestDigest, &[].into());
         let (root, path) = root_and_path(&mut scheme, &Node::default(), 7);
         assert_eq!(root, reference(5, 0));
         for (height, sibling) in path.iter().enumerate() {

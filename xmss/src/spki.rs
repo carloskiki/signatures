@@ -13,7 +13,7 @@ use hbss::Spki;
 use sha2::{
     Sha256, Sha512,
     digest::{
-        Output, OutputSizeUser, XofFixedWrapper,
+        OutputSizeUser, XofFixedWrapper,
         const_oid::AssociatedOid,
         consts::{U24, U32, U64},
         typenum::Unsigned,
@@ -64,7 +64,7 @@ macro_rules! impl_spki {
     ($scheme:ident, $hash:ty, $xmss_base:expr, $xmssmt_base:expr) => {
         impl<H: Unsigned, L: Unsigned> Spki for $scheme<$hash, H, L>
         where
-            Self: Scheme<Digest = $hash, Seed = Output<$hash>>,
+            Self: Scheme<Inner = $hash, IvSize = <$hash as OutputSizeUser>::OutputSize>,
         {
             #[cfg(feature = "alloc")]
             // RFC 8391, Sections 4.1.7 and 4.2.2 (public-key size).

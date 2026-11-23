@@ -7,10 +7,14 @@ use core::{
 use digest::{
     Digest, Output,
     array::ArraySize,
-    consts::{U1, U2, U4, U8, U12, U30, U255},
+    common::{InnerIvInit, InnerUser, Iv, IvSizeUser},
+    consts::{U1, U2, U4, U8, U12, U16, U30, U255},
     typenum::{Log2, Logarithm2, Prod, Quot, Sum, Unsigned},
 };
-use hbss::wots::{self, Element, MessageDigest, Scheme, VerifyingKey};
+use hbss::{
+    VerifyingKey,
+    wots::{self, Element, MessageDigest, Scheme},
+};
 use signature::{Error, MultipartVerifier, SignatureEncoding, Verifier, rand_core::TryCryptoRng};
 use zerocopy::{
     ByteEq, ByteHash, FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned, big_endian,
@@ -34,7 +38,20 @@ pub struct LmOts<D, const W: u8> {
 
 impl<D: Digest, const W: u8> From<&[u8; 16]> for LmOts<D, W> {
     fn from(identifier: &[u8; 16]) -> Self {
-        let mut digest = D::new();
+        Self::inner_iv_init(D::new(), identifier.into())
+    }
+}
+
+impl<D, const W: u8> InnerUser for LmOts<D, W> {
+    type Inner = D;
+}
+
+impl<D, const W: u8> IvSizeUser for LmOts<D, W> {
+    type IvSize = U16;
+}
+
+impl<D: Digest, const W: u8> InnerIvInit for LmOts<D, W> {
+    fn inner_iv_init(mut digest: D, identifier: &Iv<Self>) -> Self {
         digest.update(identifier);
         Self { digest, address: 0 }
     }
@@ -63,7 +80,7 @@ impl<D: Digest + Clone, const W: u8> LmOts<D, W> {
 
 impl<D: Digest + Clone, const W: u8> MessageDigest for LmOts<D, W>
 where
-    Self: Scheme<Digest = D>,
+    Self: Scheme<Inner = D>,
 {
     /// Computes the LM-OTS message digest Q using the randomizer C.
     /// LM-OTS does not include a Merkle root in this hash.
@@ -94,8 +111,6 @@ macro_rules! impl_scheme {
                     Output: Add<U1, Output: ArraySize>,
                 >,
         {
-            type Digest = D;
-            type Seed = [u8; 16];
             const W: u8 = <$width>::U8;
             // u = n * (8 / w), max_checksum = n * (8 / w) * (2^w - 1).
             // p = u + floor(log2(max_checksum) / w) + 1 (RFC 8554, Appendix B).
@@ -281,7 +296,7 @@ pub struct SigningKey<S: Scheme> {
     pub verifying_key: VerifyingKey<S>,
 }
 
-impl<S: Scheme<Seed: Debug>> Debug for SigningKey<S> {
+impl<S: Scheme> Debug for SigningKey<S> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("SigningKey")
             .field("verifying_key", &self.verifying_key)
@@ -291,8 +306,9 @@ impl<S: Scheme<Seed: Debug>> Debug for SigningKey<S> {
 
 impl<S: Scheme> SigningKey<S> {
     /// Creates a key from a uniformly random secret seed and public identifier.
-    pub fn new(priavte_key: Element<S>, public_seed: S::Seed) -> Self {
-        let scheme = S::from(&public_seed);
+    pub fn new(priavte_key: Element<S>, public_seed: impl Into<Iv<S>>) -> Self {
+        let public_seed = public_seed.into();
+        let scheme = S::inner_iv_init(S::Inner::new(), &public_seed);
         let root = scheme.verifying_key(&priavte_key);
         Self {
             priavte_key,
@@ -321,7 +337,7 @@ impl<S: Scheme + MessageDigest + TypeCode> SigningKey<S> {
         if let Err(error) = rng.try_fill_bytes(&mut randomizer) {
             return Err((error, self));
         }
-        let scheme = S::from(&self.verifying_key.seed);
+        let scheme = S::inner_iv_init(S::Inner::new(), &self.verifying_key.seed);
         let digest = scheme.message_digest(&[message], &randomizer, &self.verifying_key.root);
         let signature = scheme.sign(&self.priavte_key, &digest);
         Ok(Signature {
@@ -333,15 +349,11 @@ impl<S: Scheme + MessageDigest + TypeCode> SigningKey<S> {
 }
 
 impl<S: Scheme + MessageDigest + TypeCode> MultipartVerifier<Signature<S>> for VerifyingKey<S> {
-    fn multipart_verify(
-        &self,
-        msg: &[&[u8]],
-        signature: &Signature<S>,
-    ) -> Result<(), Error> {
+    fn multipart_verify(&self, msg: &[&[u8]], signature: &Signature<S>) -> Result<(), Error> {
         if signature.typecode.get() != S::TYPECODE {
             return Err(Error::new());
         }
-        let scheme = S::from(&self.seed);
+        let scheme = S::inner_iv_init(S::Inner::new(), &self.seed);
         let digest = scheme.message_digest(msg, &signature.randomizer, &self.root);
         if scheme.verifying_key_from_signature(&digest, &signature.signature) != self.root {
             return Err(Error::new());
