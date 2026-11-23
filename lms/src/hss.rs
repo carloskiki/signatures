@@ -1,6 +1,7 @@
 //! Hierarchical signatures built from one to eight LMS trees.
 
 use crate::LmsParameters;
+use core::marker::PhantomData;
 use digest::common::Iv;
 use hbss::{
     storage::CacheCompatible,
@@ -9,13 +10,17 @@ use hbss::{
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned, big_endian};
 use zeroize::ZeroizeOnDrop;
 
+/// HSS parameters with the LMS schemes in a tuple ordered from root to leaf.
+#[derive(Debug)]
+pub struct Hss<S>(PhantomData<S>);
+
 /// The LMS schemes in an HSS hierarchy, ordered from root to leaf.
 pub trait Hypertree {
     /// Number of signed child public keys (`Nspk` in RFC 8554).
     const N: u32;
     /// The bottom LMS scheme, which signs the message.
     type Leaf: MerkleScheme + LmsParameters;
-    /// The LMS schemes above `Leaf`, or `()` for a single-level hierarchy.
+    /// The [`Hss`] parameters above `Leaf`, or `()` for a single-level hierarchy.
     type Trunk;
     /// A tuple of private signing keys above `Leaf`, ordered from root to leaf.
     type UpperSigningKeys: ZeroizeOnDrop;
@@ -25,7 +30,7 @@ pub trait Hypertree {
 
 macro_rules! impl_hypertree {
     ($leaf:ident) => {
-        impl<$leaf: MerkleScheme + LmsParameters> Hypertree for ($leaf,) {
+        impl<$leaf: MerkleScheme + LmsParameters> Hypertree for Hss<($leaf,)> {
             const N: u32 = 0;
             type Leaf = $leaf;
             type Trunk = ();
@@ -34,14 +39,14 @@ macro_rules! impl_hypertree {
         }
     };
     ($($parent:ident),+; $leaf:ident) => {
-        impl<$($parent,)+ $leaf> Hypertree for ($($parent,)+ $leaf)
+        impl<$($parent,)+ $leaf> Hypertree for Hss<($($parent,)+ $leaf)>
         where
             $($parent: MerkleScheme + LmsParameters,)+
             $leaf: MerkleScheme + LmsParameters,
         {
             const N: u32 = 1 + <Self::Trunk as Hypertree>::N;
             type Leaf = $leaf;
-            type Trunk = ($($parent,)+);
+            type Trunk = Hss<($($parent,)+)>;
             type UpperSigningKeys = ($(UpperSigningKey<$parent>,)+);
             type SignedPublicKeys = SignatureLink<Self::Trunk, $leaf>;
         }
@@ -83,8 +88,6 @@ pub struct UpperSigningKey<S: MerkleScheme + LmsParameters> {
 }
 
 /// An HSS signature containing the child keys and their LMS signatures.
-///
-/// When decoding, check that `n` equals `H::N` before verifying the signature.
 #[repr(C)]
 #[derive(Debug, FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned)]
 pub struct Signature<H: Hypertree> {

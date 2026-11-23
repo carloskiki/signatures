@@ -2,7 +2,7 @@
 
 use lms_signature::{
     Signature as LmsSignature,
-    hss::{Hypertree, Signature, SignatureLink},
+    hss::{Hss, Hypertree, Signature, SignatureLink},
     lms::{LmsSha256M24H5, LmsSha256M32H5, LmsShakeM32H5},
 };
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
@@ -12,7 +12,7 @@ fn signature_wire_layout() {
     type Top = LmsSha256M32H5<8>;
     type Middle = LmsSha256M24H5<4>;
     type Bottom = LmsShakeM32H5<2>;
-    type Tree = (Top, Middle, Bottom);
+    type Tree = Hss<(Top, Middle, Bottom)>;
 
     let top_signature = [0x11; size_of::<LmsSignature<Top>>()];
     let middle_signature = [0x22; size_of::<LmsSignature<Middle>>()];
@@ -76,6 +76,6 @@ fn signature_wire_layout() {
     assert_eq!(new_tail, next_signature);
 
     fn check_wire_traits<T: FromBytes + IntoBytes + Immutable + KnownLayout + Unaligned>() {}
-    check_wire_traits::<Signature<(Top,)>>();
-    check_wire_traits::<Signature<(Top, Middle, Top, Middle, Top, Middle, Top, Bottom)>>();
+    check_wire_traits::<Signature<Hss<(Top,)>>>();
+    check_wire_traits::<Signature<Hss<(Top, Middle, Top, Middle, Top, Middle, Top, Bottom)>>>();
 }
