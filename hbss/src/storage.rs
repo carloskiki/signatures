@@ -189,8 +189,8 @@ impl<W: MerkleScheme<Height: CacheCompatible>> Hash for TraversalCache<W> {
     }
 }
 
-/// Computes the current tree's root and the authentication path for `leaf`.
-/// Leaves the scheme at the last address used to compute a node.
+/// Computes the merkle scheme's root as well as the authentication path for the `leaf` index
+/// provided.
 pub fn root_and_path<W: MerkleScheme>(
     scheme: &mut W,
     key: &Element<W>,

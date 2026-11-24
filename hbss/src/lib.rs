@@ -1,8 +1,10 @@
 #![no_std]
+#![doc = include_str!("../README.md")]
+#![doc(
+    html_logo_url = "https://raw.githubusercontent.com/RustCrypto/media/8f1a9894/logo.svg",
+    html_favicon_url = "https://raw.githubusercontent.com/RustCrypto/media/8f1a9894/logo.svg"
+)]
 
-//! Hash-based signature scheme utilities.
-//!
-//! This crate provides low-level traits meant as building blocks for hash-based signature schemes.
 #[cfg(all(feature = "spki", feature = "alloc"))]
 extern crate alloc;
 
@@ -42,6 +44,7 @@ use {
 
 pub mod wots;
 
+/// Merkle tree traversal and authentication path computation.
 pub mod storage;
 
 /// SPKI encoding and decoding for hash-based verifying keys.
@@ -52,6 +55,10 @@ pub trait Spki: InnerUser<Inner: OutputSizeUser> + IvSizeUser + Sized {
     fn key_len(key: &VerifyingKey<Self>) -> Length;
 
     /// Writes the scheme-specific public key encoding used by SPKI.
+    ///
+    /// # Errors
+    /// 
+    /// Returns an error if the writer fails.
     #[cfg(feature = "alloc")]
     fn encode_key(key: &VerifyingKey<Self>, writer: &mut impl Writer) -> der::Result<()>;
 
@@ -107,10 +114,7 @@ impl<S: InnerUser<Inner: OutputSizeUser> + IvSizeUser> Eq for VerifyingKey<S> {}
 
 impl<S: InnerUser<Inner: OutputSizeUser> + IvSizeUser> PartialOrd for VerifyingKey<S> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        match self.root.cmp(&other.root) {
-            Ordering::Equal => self.seed.partial_cmp(&other.seed),
-            ordering => Some(ordering),
-        }
+        Some(self.cmp(other))
     }
 }
 
