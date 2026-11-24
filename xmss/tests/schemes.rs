@@ -241,10 +241,10 @@ where
 #[cfg(all(feature = "spki", feature = "alloc"))]
 fn public_key_encoding<S>(parameter_id: u32)
 where
-    S: hbss::Spki + spki::AssociatedAlgorithmIdentifier,
+    S: hbss::Spki + hbss::spki::AssociatedAlgorithmIdentifier,
 {
-    use spki::{
-        EncodePublicKey, SubjectPublicKeyInfoRef,
+    use hbss::spki::{
+        self, EncodePublicKey, SubjectPublicKeyInfoRef,
         der::{Decode, asn1::BitStringRef},
     };
 

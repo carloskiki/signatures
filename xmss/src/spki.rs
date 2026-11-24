@@ -5,11 +5,11 @@ use crate::{
     rfc::Rfc,
     wots::Scheme,
 };
-use ::spki::{
+use hbss::Spki;
+use hbss::spki::{
     AlgorithmIdentifier, AssociatedAlgorithmIdentifier,
     der::asn1::{AnyRef, BitStringRef},
 };
-use hbss::Spki;
 use sha2::{
     Sha256, Sha512,
     digest::{
@@ -21,7 +21,7 @@ use sha2::{
 };
 
 #[cfg(feature = "alloc")]
-use ::spki::der::{self, Length, Writer};
+use hbss::spki::der::{self, Length, Writer};
 
 impl<D: OutputSizeUser, H, L: Unsigned> AssociatedAlgorithmIdentifier for Rfc<D, H, L> {
     type Params = AnyRef<'static>;

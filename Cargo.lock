@@ -1586,7 +1586,6 @@ dependencies = [
  "sha2",
  "shake",
  "signature",
- "spki",
  "zerocopy",
  "zeroize",
 ]
