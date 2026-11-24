@@ -305,7 +305,7 @@ fn check_lms_root<const W: u8>(
         "a415e291fd107d21dc1f084b1158208249f28f4f7c7e931ba7b3bd0d824a4570",
     ]
     .map(|sibling| Output::<Sha256>::from(bytes_from_hex::<32>(sibling)));
-    let signature = crate::Signature::<S<W>> {
+    let signature = crate::lms::Signature::<S<W>> {
         index: scheme.address.into(),
         ots_signature: crate::ots::Signature {
             typecode: LmOts::<Sha256, W>::TYPECODE.into(),

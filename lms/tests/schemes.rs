@@ -13,10 +13,14 @@ use hbss::{
     wots::{self, MerkleScheme, MessageDigest, Scheme},
 };
 use lms_signature::{
-    LmsParameters, Signature, SigningKey, TypeCode,
+    TypeCode,
+    hss::{
+        Hss, Hypertree, Signature as HssSignature, SignatureLink, SigningKey as HssSigningKey,
+        UpperSigningKey,
+    },
     lms::{
-        Lms, LmsSha256M32H5, LmsSha256M32H10, LmsSha256M32H15, LmsSha256M32H20, LmsSha256M32H25,
-        VerifyingKey,
+        Lms, LmsParameters, LmsSha256M24H5, LmsSha256M32H5, LmsSha256M32H10, LmsSha256M32H15,
+        LmsSha256M32H20, LmsSha256M32H25, LmsShakeM32H5, Signature, SigningKey, VerifyingKey,
     },
     ots::LmOts,
 };
@@ -64,13 +68,223 @@ impl TryRng for TestRng {
 impl TryCryptoRng for TestRng {}
 
 #[test]
+fn hss_single_level_verification() {
+    type Lms = LmsSha256M32H5<4>;
+    type Tree = Hss<(Lms,)>;
+    let signer = SigningKey::<Lms>::new([1; 32].into(), [2; 16]);
+    let key = VerifyingKey::<Tree> {
+        seed: signer.verifying_key.seed,
+        root: signer.verifying_key.root,
+    };
+    let mut signer = HssSigningKey::<Tree> {
+        upper_signing_keys: (),
+        signed_public_keys: (),
+        message_signing_key: signer,
+    };
+    let mut signature = signer.sign_with_rng(&mut TestRng::default(), MESSAGE);
+    key.verify(MESSAGE, &signature)
+        .expect("valid HSS signature");
+    key.multipart_verify(PARTS, &signature)
+        .expect("valid multipart HSS signature");
+    signature.n = 1.into();
+    assert!(key.verify(MESSAGE, &signature).is_err());
+}
+
+#[test]
+fn hss_signing_rolls_over_and_handles_rng_failure() {
+    type Top = LmsSha256M32H5<4>;
+    type Middle = LmsSha256M24H5<4>;
+    type Bottom = LmsSha256M32H5<4>;
+    type Tree = Hss<(Top, Middle, Bottom)>;
+
+    let mut top = SigningKey::<Top>::new([1; 32].into(), [2; 16]);
+    let mut middle = SigningKey::<Middle>::new([3; 24].into(), [4; 16]);
+    let bottom = SigningKey::<Bottom>::new([5; 32].into(), [6; 16]);
+    let mut rng = TestRng::default();
+    let first = sign_child::<Hss<(Top,)>, Middle>((), &mut top, &middle.verifying_key, &mut rng);
+    let signed_public_keys = sign_child::<Hss<(Top, Middle)>, Bottom>(
+        first,
+        &mut middle,
+        &bottom.verifying_key,
+        &mut rng,
+    );
+    let verifying_key = VerifyingKey::<Tree> {
+        seed: top.verifying_key.seed,
+        root: top.verifying_key.root,
+    };
+    let mut key = HssSigningKey::<Tree> {
+        upper_signing_keys: (
+            UpperSigningKey {
+                private_seed: top.private_seed,
+                identifier: top.verifying_key.seed,
+                next_leaf: 1,
+            },
+            UpperSigningKey {
+                private_seed: middle.private_seed,
+                identifier: middle.verifying_key.seed,
+                next_leaf: 1,
+            },
+        ),
+        signed_public_keys,
+        message_signing_key: bottom,
+    };
+
+    let prefix = key.signed_public_keys.as_bytes().to_vec();
+    for index in 0..32 {
+        let signature = key.sign_with_rng(&mut rng, MESSAGE);
+        assert_eq!(signature.signature.index.get(), index);
+        assert_eq!(signature.signed_public_keys.as_bytes(), prefix);
+    }
+    let mut rng = RolloverRng {
+        remaining: 3,
+        value: 0x50,
+    };
+    assert!(key.try_sign_with_rng(&mut rng, MESSAGE).is_err());
+    assert_eq!(key.upper_signing_keys.1.next_leaf, 1);
+    assert_eq!(key.signed_public_keys.as_bytes(), prefix);
+
+    rng.remaining = usize::MAX;
+    let renewed = key.try_multipart_sign_with_rng(&mut rng, PARTS).unwrap();
+    verifying_key.verify(MESSAGE, &renewed).unwrap();
+    assert_eq!(renewed.signature.index.get(), 0);
+    assert_eq!(renewed.signed_public_keys.signature.index.get(), 1);
+    assert_eq!(renewed.signed_public_keys.previous.signature.index.get(), 0);
+    assert_eq!(key.upper_signing_keys.1.next_leaf, 2);
+
+    // Skip the remaining uses of the parent to exercise ancestor replacement.
+    key.upper_signing_keys.1.next_leaf = 32;
+    for _ in 1..32 {
+        key.try_sign_with_rng(&mut rng, MESSAGE).unwrap();
+    }
+    let renewed = key.try_sign_with_rng(&mut rng, MESSAGE).unwrap();
+    verifying_key.multipart_verify(PARTS, &renewed).unwrap();
+    assert_eq!(renewed.signature.index.get(), 0);
+    assert_eq!(renewed.signed_public_keys.signature.index.get(), 0);
+    assert_eq!(renewed.signed_public_keys.previous.signature.index.get(), 1);
+    assert_eq!(key.upper_signing_keys.0.next_leaf, 2);
+    assert_eq!(key.upper_signing_keys.1.next_leaf, 1);
+
+    for _ in 1..32 {
+        key.try_sign_with_rng(&mut rng, MESSAGE).unwrap();
+    }
+    key.upper_signing_keys.0.next_leaf = 32;
+    key.upper_signing_keys.1.next_leaf = 32;
+    let remaining = rng.remaining;
+    assert!(key.try_sign_with_rng(&mut rng, MESSAGE).is_err());
+    assert_eq!(rng.remaining, remaining);
+}
+
+struct RolloverRng {
+    remaining: usize,
+    value: u8,
+}
+
+impl TryRng for RolloverRng {
+    type Error = core::fmt::Error;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        let mut bytes = [0; 4];
+        self.try_fill_bytes(&mut bytes)?;
+        Ok(u32::from_le_bytes(bytes))
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        let mut bytes = [0; 8];
+        self.try_fill_bytes(&mut bytes)?;
+        Ok(u64::from_le_bytes(bytes))
+    }
+
+    fn try_fill_bytes(&mut self, bytes: &mut [u8]) -> Result<(), Self::Error> {
+        self.remaining = self.remaining.checked_sub(1).ok_or(core::fmt::Error)?;
+        bytes.fill(self.value);
+        self.value = self.value.wrapping_add(1);
+        Ok(())
+    }
+}
+
+impl TryCryptoRng for RolloverRng {}
+
+#[test]
+fn hss_mixed_scheme_verification() {
+    type Top = LmsSha256M32H5<8>;
+    type Middle = LmsSha256M24H5<4>;
+    type Bottom = LmsShakeM32H5<2>;
+    type Tree = Hss<(Top, Middle, Bottom)>;
+
+    let mut top = SigningKey::<Top>::new([1; 32].into(), [2; 16]);
+    let mut middle = SigningKey::<Middle>::new([3; 24].into(), [4; 16]);
+    let mut bottom = SigningKey::<Bottom>::new([5; 32].into(), [6; 16]);
+    let mut rng = TestRng::default();
+    let first_link =
+        sign_child::<Hss<(Top,)>, Middle>((), &mut top, &middle.verifying_key, &mut rng);
+    let signed_public_keys = sign_child::<Hss<(Top, Middle)>, Bottom>(
+        first_link,
+        &mut middle,
+        &bottom.verifying_key,
+        &mut rng,
+    );
+    let key = VerifyingKey::<Tree> {
+        seed: top.verifying_key.seed,
+        root: top.verifying_key.root,
+    };
+    let mut signature = HssSignature::<Tree> {
+        n: 2.into(),
+        signed_public_keys,
+        signature: bottom.sign_with_rng(&mut rng, MESSAGE),
+    };
+
+    key.verify(MESSAGE, &signature)
+        .expect("valid HSS signature");
+    key.multipart_verify(PARTS, &signature)
+        .expect("valid multipart HSS signature");
+    assert!(key.verify(b"wrong message", &signature).is_err());
+
+    signature.signature.ots_signature.randomizer[0] ^= 1;
+    assert!(key.verify(MESSAGE, &signature).is_err());
+    signature.signature.ots_signature.randomizer[0] ^= 1;
+
+    signature.signed_public_keys.root[0] ^= 1;
+    assert!(key.verify(MESSAGE, &signature).is_err());
+    signature.signed_public_keys.root[0] ^= 1;
+
+    signature.signed_public_keys.previous.identifier[0] ^= 1;
+    assert!(key.verify(MESSAGE, &signature).is_err());
+}
+
+fn sign_child<Parent, Child>(
+    previous: Parent::SignedPublicKeys,
+    parent: &mut SigningKey<Parent::Leaf>,
+    child: &VerifyingKey<Child>,
+    rng: &mut TestRng,
+) -> SignatureLink<Parent, Child>
+where
+    Parent: Hypertree<Leaf: MerkleScheme<Height: CacheCompatible>>,
+    Child: MerkleScheme + LmsParameters,
+{
+    let public_key = [
+        Child::TYPECODE.to_be_bytes().as_slice(),
+        &Child::Ots::TYPECODE.to_be_bytes(),
+        child.seed.as_slice(),
+        child.root.as_slice(),
+    ]
+    .concat();
+    SignatureLink {
+        previous,
+        signature: parent.sign_with_rng(rng, &public_key),
+        lms_typecode: Child::TYPECODE.into(),
+        lmots_typecode: Child::Ots::TYPECODE.into(),
+        identifier: child.seed.clone(),
+        root: child.root.clone(),
+    }
+}
+
+#[test]
 fn standalone_lmots_signing() {
-    use lms_signature::ots::SigningKey;
-    use sha2::Sha256;
+    use lms_signature::ots::{LmOtsSha256N32W4, SigningKey, VerifyingKey};
 
     let identifier = [0x24; 16];
-    let key = SigningKey::<LmOts<Sha256, 4>>::new([0x42; 32].into(), identifier);
-    let verifying_key = key.verifying_key;
+    let key = SigningKey::<LmOtsSha256N32W4>::new([0x42; 32].into(), identifier);
+    let verifying_key: VerifyingKey<LmOtsSha256N32W4> = key.verifying_key;
     let Err((_, key)) = key.sign(&mut FailingRng, MESSAGE) else {
         panic!("expected RNG failure");
     };
@@ -84,12 +298,21 @@ fn standalone_lmots_signing() {
     assert_eq!(&signature.as_ref()[4..36], &signature.randomizer[..]);
     assert_eq!(signature.randomizer.as_slice(), &[0xa5; 32]);
 
-    let scheme = LmOts::<Sha256, 4>::inner_iv_init(Sha256::new(), (&identifier).into());
-    let digest = scheme.message_digest(PARTS, &signature.randomizer, &Default::default());
-    assert_eq!(
-        scheme.verifying_key_from_signature(&digest, &signature.signature),
-        verifying_key.root,
+    verifying_key
+        .verify(MESSAGE, &signature)
+        .expect("valid LM-OTS signature");
+    verifying_key
+        .multipart_verify(PARTS, &signature)
+        .expect("valid multipart LM-OTS signature");
+    assert!(
+        verifying_key
+            .verify(b"changed message", &signature)
+            .is_err()
     );
+
+    let mut wrong_typecode = signature;
+    wrong_typecode.typecode = 4.into();
+    assert!(verifying_key.verify(MESSAGE, &wrong_typecode).is_err());
 }
 
 fn hash(value: &impl Hash) -> u64 {

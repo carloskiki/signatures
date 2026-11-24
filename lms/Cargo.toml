@@ -11,6 +11,9 @@ rust-version = "1.85"
 categories = ["cryptography"]
 keywords = ["crypto", "signature"]
 
+[features]
+spki = ["hbss/spki", "hbss/alloc"]
+
 [dependencies]
 digest = "0.11"
 hbss = { path = "../hbss" }

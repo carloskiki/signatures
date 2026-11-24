@@ -11,10 +11,8 @@ use digest::{
     consts::{U1, U2, U4, U8, U12, U16, U30, U255},
     typenum::{Log2, Logarithm2, Prod, Quot, Sum, Unsigned},
 };
-use hbss::{
-    VerifyingKey,
-    wots::{self, Element, MessageDigest, Scheme},
-};
+pub use hbss::VerifyingKey;
+use hbss::wots::{self, Element, MessageDigest, Scheme};
 use signature::{Error, MultipartVerifier, SignatureEncoding, Verifier, rand_core::TryCryptoRng};
 use zerocopy::{
     ByteEq, ByteHash, FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned, big_endian,
@@ -25,10 +23,13 @@ use crate::{Sha256_192, Shake256_192, Shake256_256, TypeCode};
 const D_PBLC: u16 = 0x8080;
 const D_MESG: u16 = 0x8181;
 
-/// LM-OTS with digest `D` and `W` bits per digit (1, 2, 4, or 8).
+/// Generic LM-OTS scheme with digest `D` and `W` bits per digit (1, 2, 4, or 8).
 ///
 /// The digest output size determines the lengths of keys, randomizers, and chain
 /// elements, and the number of chains in a signature.
+///
+/// It is recommended to use a standardized scheme which are available through type aliases, such as
+/// [`LmOtsSha256N32W4`].
 #[derive(Clone, Debug)]
 pub struct LmOts<D, const W: u8> {
     digest: D,
@@ -181,6 +182,15 @@ impl_typecode!(sha2::Sha256, 0x01);
 impl_typecode!(Sha256_192, 0x05);
 impl_typecode!(Shake256_256, 0x09);
 impl_typecode!(Shake256_192, 0x0d);
+
+/// LMOTS_SHA256_N32_W1.
+pub type LmOtsSha256N32W1 = LmOts<sha2::Sha256, 1>;
+/// LMOTS_SHA256_N32_W2.
+pub type LmOtsSha256N32W2 = LmOts<sha2::Sha256, 2>;
+/// LMOTS_SHA256_N32_W4.
+pub type LmOtsSha256N32W4 = LmOts<sha2::Sha256, 4>;
+/// LMOTS_SHA256_N32_W8.
+pub type LmOtsSha256N32W8 = LmOts<sha2::Sha256, 8>;
 
 /// LMOTS_SHA256_N24_W1.
 pub type LmOtsSha256N24W1 = LmOts<Sha256_192, 1>;

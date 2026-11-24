@@ -40,7 +40,7 @@ cargo install
 Our implementation uses strongly typed private and public key types.
 
 ```rust
-use lms_signature::{LmsSha256M32H5, SigningKey};
+use lms_signature::lms::{LmsSha256M32H5, SigningKey};
 use signature::{Keypair, RandomizedSignerMut, Verifier, rand_core::TryCryptoRng};
 
 fn example(rng: &mut impl TryCryptoRng) {
