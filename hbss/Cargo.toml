@@ -17,3 +17,6 @@ fips205 = ["sha2", "shake"]
 
 [dev-dependencies]
 criterion = "0.8.2"
+
+[lints]
+workspace = true

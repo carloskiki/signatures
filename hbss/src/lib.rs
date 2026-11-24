@@ -22,6 +22,9 @@ use digest::{
 };
 
 #[cfg(feature = "spki")]
+pub use spki;
+
+#[cfg(feature = "spki")]
 use spki::{
     AlgorithmIdentifier, AssociatedAlgorithmIdentifier, Error as KeyError, Result as KeyResult,
     SubjectPublicKeyInfoRef,
