@@ -1,12 +1,14 @@
+//! RFC 8391 implementation.
 #![allow(non_camel_case_types)]
 
-use crate::{
-    IndexSize,
-    wots::{Element, MerkleScheme, MessageDigest, Scheme},
-};
+use crate::IndexSize;
 use core::{
     marker::PhantomData,
     ops::{Add, Div, Mul, Sub},
+};
+use hbss::{
+    merkle,
+    winternitz::{self, Element},
 };
 use sha2::digest::{
     Digest, Output, OutputSizeUser, XofFixedWrapper,
@@ -15,8 +17,8 @@ use sha2::digest::{
     const_oid::{AssociatedOid, ObjectIdentifier},
     consts::{U1, U2, U3, U4, U5, U6, U7, U8, U10, U12, U16, U20, U32, U64},
     typenum::{
-        Eq as TypeEq, IsEqual, IsLessOrEqual, IsNotEqual, Len, Length, NotEq, Prod, Quot, Sum,
-        True, Unsigned,
+        Eq as TypeEq, IsEqual, IsLessOrEqual, IsNotEqual, Len, Length, NonZero, NotEq, Prod, Quot,
+        Sum, True, Unsigned,
     },
 };
 
@@ -34,13 +36,9 @@ pub struct Rfc<D: OutputSizeUser, H, L> {
     parameters: PhantomData<(H, L)>,
 }
 
-impl<D: OutputSizeUser, H, L> Rfc<D, H, L> {
+pub(crate) const fn prefix_len(output_len: usize) -> usize {
     // SP 800-208's 192-bit parameter sets use four-byte domain prefixes.
-    pub(crate) const PREFIX_LEN: usize = if D::OutputSize::USIZE == 24 {
-        4
-    } else {
-        D::OutputSize::USIZE
-    };
+    if output_len == 24 { 4 } else { output_len }
 }
 
 impl<D: Digest, H, L> From<&Output<D>> for Rfc<D, H, L> {
@@ -62,7 +60,7 @@ impl<D: Digest, H, L> InnerIvInit for Rfc<D, H, L> {
     fn inner_iv_init(mut digest: D, seed: &Iv<Self>) -> Self {
         let mut prefix = Output::<D>::default();
         prefix[D::OutputSize::USIZE - 1] = 3;
-        digest.update(&prefix[D::OutputSize::USIZE - Self::PREFIX_LEN..]);
+        digest.update(&prefix[D::OutputSize::USIZE - prefix_len(D::OutputSize::USIZE)..]);
         digest.update(seed);
         Self {
             index: 0,
@@ -78,6 +76,8 @@ impl<D: Digest + Clone, H: Unsigned, L> Rfc<D, H, L> {
     fn prf(&self, kind: u8, high_index: u32, low_index: u32, bit_mask: u8) -> Output<D> {
         let index = self.index >> (usize::from(self.layer) * H::USIZE);
         let tree = index >> H::USIZE;
+        // H::USIZE is guaranteed to be <= 32, so this cast is safe.
+        #[allow(clippy::cast_possible_truncation)]
         let address = (index & ((1u64 << H::USIZE) - 1)) as u32;
         let mut digest = self.digest.clone();
         digest.update(u32::from(self.layer).to_be_bytes());
@@ -94,14 +94,12 @@ impl<D: Digest + Clone, H: Unsigned, L> Rfc<D, H, L> {
     }
 }
 
-impl<D: Digest + Clone, H, L> MerkleScheme for Rfc<D, H, L>
+impl<D: Digest + Clone, H, L> merkle::Scheme for Rfc<D, H, L>
 where
     D::OutputSize: Mul<U2, Output: Add<U3, Output: ArraySize>>,
     Sum<Prod<D::OutputSize, U2>, U3>: Len<Output: ArraySize>,
-    H: ArraySize
-        + IsLessOrEqual<U32, Output = True>
-        + Mul<L, Output: IsLessOrEqual<U64, Output = True>>,
-    L: ArraySize + Sub<U1, Output: ArraySize>,
+    H: ArraySize + NonZero + IsLessOrEqual<U32, Output = True>,
+    L: ArraySize + Sub<U1, Output: ArraySize> + Mul<H, Output: IsLessOrEqual<U64, Output = True>>,
 {
     type Height = H;
     type Layers = L;
@@ -163,7 +161,7 @@ impl<D: Digest + Clone, H: Unsigned, L> Rfc<D, H, L> {
         let mut index = 0;
         let mut prefix = Output::<D>::default();
         prefix[D::OutputSize::USIZE - 1] = 1;
-        h.update(&prefix[D::OutputSize::USIZE - Rfc::<D, H, L>::PREFIX_LEN..]);
+        h.update(&prefix[D::OutputSize::USIZE - prefix_len(D::OutputSize::USIZE)..]);
 
         h.update(&key);
         h.update(bm_0.map(|x| {
@@ -181,7 +179,7 @@ impl<D: Digest + Clone, H: Unsigned, L> Rfc<D, H, L> {
     }
 }
 
-impl<D: Digest + Clone, H: Unsigned, L> Scheme for Rfc<D, H, L>
+impl<D: Digest + Clone, H: Unsigned, L> winternitz::Scheme for Rfc<D, H, L>
 where
     D::OutputSize: Mul<U2, Output: Add<U3, Output: ArraySize>>,
     Sum<Prod<D::OutputSize, U2>, U3>: Len<Output: ArraySize>,
@@ -199,7 +197,7 @@ where
 
         let mut digest = D::new();
         let prefix = Output::<D>::default();
-        digest.update(&prefix[D::OutputSize::USIZE - Rfc::<D, H, L>::PREFIX_LEN..]);
+        digest.update(&prefix[D::OutputSize::USIZE - prefix_len(D::OutputSize::USIZE)..]);
 
         digest.update(&key);
         digest.update(bm.map(|x| {
@@ -212,7 +210,7 @@ where
 
     // RFC 8391, Sections 2.6 and 3.1.5 (digits and checksum).
     fn encode(message: &Element<Self>) -> impl Iterator<Item = u8> {
-        crate::wots::encode::<4>(message, 3)
+        winternitz::encode_with_checksum::<4>(message, 3)
     }
 
     // RFC 8391, Section 4.1.5, Algorithm 8 (ltree).
@@ -273,36 +271,30 @@ where
     }
 }
 
-impl<D: Digest + Clone, H, L> MessageDigest for Rfc<D, H, L>
-where
-    D::OutputSize: Mul<U2, Output: Add<U3, Output: ArraySize>>,
-    Sum<Prod<D::OutputSize, U2>, U3>: Len<Output: ArraySize>,
-    H: Unsigned + IsLessOrEqual<U32, Output = True>,
-{
-    // RFC 8391, Sections 4.1.9, 4.2.4 and 5.1 (H_msg).
-    // Algorithms 12 and 16 hash R || root || toByte(index, n) || M.
-    fn message_digest(
-        &self,
-        message: &[&[u8]],
-        randomizer: &Element<Self>,
-        root: &Element<Self>,
-    ) -> Element<Self> {
-        let mut digest = D::new();
-        let mut prefix = Output::<D>::default();
-        prefix[D::OutputSize::USIZE - 1] = 2;
-        digest.update(&prefix[D::OutputSize::USIZE - Self::PREFIX_LEN..]);
-        digest.update(randomizer);
-        digest.update(root);
+// RFC 8391, Sections 4.1.9, 4.2.4 and 5.1 (H_msg).
+// Algorithms 12 and 16 hash R || root || toByte(index, n) || M.
+pub(crate) fn message_digest<D: Digest>(
+    index: u64,
+    randomizer: &Output<D>,
+    root: &Output<D>,
+    message: &[&[u8]],
+) -> Output<D> {
+    let mut digest = D::new();
+    let mut prefix = Output::<D>::default();
+    let n = prefix.len();
+    prefix[n - 1] = 2;
+    digest.update(&prefix[n - prefix_len(n)..]);
+    digest.update(randomizer);
+    digest.update(root);
 
-        let mut encoded_index = Output::<D>::default();
-        let index = self.index.to_be_bytes();
-        encoded_index[D::OutputSize::USIZE - index.len()..].copy_from_slice(&index);
-        digest.update(encoded_index);
-        for part in message {
-            digest.update(part);
-        }
-        digest.finalize()
+    let mut encoded_index = Output::<D>::default();
+    let index = index.to_be_bytes();
+    encoded_index[n - index.len()..].copy_from_slice(&index);
+    digest.update(encoded_index);
+    for part in message {
+        digest.update(part);
     }
+    digest.finalize()
 }
 
 impl<D: OutputSizeUser, H, L: Unsigned> AssociatedOid for Rfc<D, H, L> {

@@ -1,11 +1,14 @@
 #![allow(non_camel_case_types)]
 
-//! SP 800-208 XMSS and XMSSMT implementations.
+//! SP 800-208 implementation.
 
-use crate::{IndexSize, rfc::Rfc};
+use crate::{
+    IndexSize,
+    rfc::{Rfc, prefix_len},
+};
 use hbss::{
-    TruncateWrapper,
-    wots::{Element, MerkleScheme, MessageDigest, Scheme},
+    TruncateWrapper, merkle,
+    winternitz::{self, Element},
 };
 use sha2::{
     Sha256,
@@ -48,12 +51,12 @@ impl<Hash: Digest, H, L> InnerIvInit for Nist<Hash, H, L> {
     }
 }
 
-impl<Hash: Digest + Clone, H: Unsigned, L> Scheme for Nist<Hash, H, L>
+impl<Hash: Digest + Clone, H: Unsigned, L> winternitz::Scheme for Nist<Hash, H, L>
 where
-    Rfc<Hash, H, L>: Scheme<Inner = Hash>,
+    Rfc<Hash, H, L>: winternitz::Scheme<Inner = Hash>,
 {
-    const W: u8 = <Rfc<Hash, H, L> as Scheme>::W;
-    type SignatureLength = <Rfc<Hash, H, L> as Scheme>::SignatureLength;
+    const W: u8 = <Rfc<Hash, H, L> as winternitz::Scheme>::W;
+    type SignatureLength = <Rfc<Hash, H, L> as winternitz::Scheme>::SignatureLength;
 
     fn chain(&self, chain_index: u16, hash_index: u8, element: &Element<Self>) -> Element<Self> {
         self.0.chain(chain_index, hash_index, element)
@@ -78,7 +81,7 @@ where
             let mut digest = Hash::new();
             let mut prefix = Output::<Hash>::default();
             prefix[Hash::OutputSize::USIZE - 1] = 4;
-            digest.update(&prefix[Hash::OutputSize::USIZE - Rfc::<Hash, H, L>::PREFIX_LEN..]);
+            digest.update(&prefix[Hash::OutputSize::USIZE - prefix_len(Hash::OutputSize::USIZE)..]);
             digest.update(key);
             digest.update(&self.1);
             digest.update(u32::from(self.0.layer).to_be_bytes());
@@ -92,12 +95,12 @@ where
     }
 }
 
-impl<Hash: Digest + Clone, H: Unsigned, L> MerkleScheme for Nist<Hash, H, L>
+impl<Hash: Digest + Clone, H: Unsigned, L> merkle::Scheme for Nist<Hash, H, L>
 where
-    Rfc<Hash, H, L>: MerkleScheme<Inner = Hash>,
+    Rfc<Hash, H, L>: merkle::Scheme<Inner = Hash>,
 {
-    type Height = <Rfc<Hash, H, L> as MerkleScheme>::Height;
-    type Layers = <Rfc<Hash, H, L> as MerkleScheme>::Layers;
+    type Height = <Rfc<Hash, H, L> as merkle::Scheme>::Height;
+    type Layers = <Rfc<Hash, H, L> as merkle::Scheme>::Layers;
 
     fn layer(&mut self, layer: u8) {
         self.0.layer(layer);
@@ -119,20 +122,6 @@ where
         sibling: &Element<Self>,
     ) -> (Element<Self>, u32) {
         self.0.parent(height, index, node, sibling)
-    }
-}
-
-impl<Hash: Digest + Clone, H: Unsigned, L> MessageDigest for Nist<Hash, H, L>
-where
-    Rfc<Hash, H, L>: MessageDigest<Inner = Hash>,
-{
-    fn message_digest(
-        &self,
-        message: &[&[u8]],
-        randomizer: &Element<Self>,
-        root: &Element<Self>,
-    ) -> Element<Self> {
-        self.0.message_digest(message, randomizer, root)
     }
 }
 

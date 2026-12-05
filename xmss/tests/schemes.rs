@@ -1,14 +1,16 @@
 //! End-to-end tests for the RFC and NIST XMSS constructions.
 
+#[cfg(feature = "rand_core")]
 use core::convert::Infallible;
 use hbss::{
-    storage::CacheCompatible,
-    wots::{self, Element, MerkleScheme, MessageDigest},
+    merkle::{self, CacheCompatible, root_from_signature},
+    winternitz::Element,
 };
 use sha2::digest::{Digest, common::Iv, typenum::Unsigned};
+use signature::{Error, MultipartVerifier, SignatureEncoding, SignerMut, Verifier};
+#[cfg(feature = "rand_core")]
 use signature::{
-    Error, MultipartVerifier, RandomizedMultipartSignerMut, RandomizedSignerMut, SignatureEncoding,
-    SignerMut, Verifier,
+    RandomizedMultipartSignerMut, RandomizedSignerMut,
     rand_core::{TryCryptoRng, TryRng},
 };
 use xmss::{IndexSize, Signature, SigningKey, VerifyingKey};
@@ -20,11 +22,13 @@ const INVALID_PARTS: &[&[u8]] = &[b"test ", b"messagE"];
 
 // A fixed byte source lets the tests check that randomized signers use the RNG
 // output directly. It is only a test double, not a cryptographic RNG.
+#[cfg(feature = "rand_core")]
 #[derive(Default)]
 struct TestRng {
     bytes_requested: usize,
 }
 
+#[cfg(feature = "rand_core")]
 impl TryRng for TestRng {
     type Error = Infallible;
 
@@ -47,11 +51,12 @@ impl TryRng for TestRng {
     }
 }
 
+#[cfg(feature = "rand_core")]
 impl TryCryptoRng for TestRng {}
 
 fn signing_key<S>() -> SigningKey<S>
 where
-    S: MerkleScheme<Height: CacheCompatible>,
+    S: merkle::Scheme<Height: CacheCompatible>,
 {
     let mut secret = Element::<S>::default();
     secret.fill(0x42);
@@ -59,12 +64,12 @@ where
     prf_seed.fill(0x19);
     let mut seed = Iv::<S>::default();
     seed.fill(0x24);
-    SigningKey::new(secret, prf_seed, seed)
+    SigningKey::new(secret, prf_seed, seed, 0)
 }
 
 fn check_message<S>(key: &VerifyingKey<S>, signature: &Signature<S>)
 where
-    S: MerkleScheme<Height: CacheCompatible> + MessageDigest + IndexSize,
+    S: merkle::Scheme<Height: CacheCompatible> + IndexSize,
 {
     key.verify(MESSAGE, signature).expect("valid message");
     assert!(key.verify(INVALID_MESSAGE, signature).is_err());
@@ -76,13 +81,22 @@ where
         .expect("equivalent partition");
 
     // Compute the message digest at the signing address, then reconstruct from
-    // the seed and index to check that root selects the address for every layer.
+    // the seed and index to check that reconstruction selects the address for every layer.
     let index = signature.index();
-    let mut addressed = S::inner_iv_init(S::Inner::new(), &key.seed);
-    addressed.index(index);
-    let digest = addressed.message_digest(PARTS, &signature.randomizer, &key.root);
+    let n = key.root.len();
+    let mut digest = S::Inner::new()
+        .chain_update(vec![0; if n == 24 { 3 } else { n - 1 }])
+        .chain_update([2])
+        .chain_update(&signature.randomizer)
+        .chain_update(&key.root)
+        .chain_update(vec![0; n - size_of::<u64>()])
+        .chain_update(index.to_be_bytes());
+    for part in PARTS {
+        digest.update(part);
+    }
+    let digest = digest.finalize();
     assert_eq!(
-        wots::root::<S>(&key.seed, index, &digest, core::iter::empty()),
+        root_from_signature::<S>(&key.seed, index, &digest, core::iter::empty()),
         digest
     );
     let signatures = signature.signature.iter().zip(
@@ -92,14 +106,14 @@ where
             .map(|path| path.as_slice()),
     );
     assert_eq!(
-        wots::root::<S>(&key.seed, index, &digest, signatures),
+        root_from_signature::<S>(&key.seed, index, &digest, signatures),
         key.root
     );
 }
 
 fn check_signature_encoding<S>(signature: &Signature<S>)
 where
-    S: MerkleScheme + IndexSize,
+    S: merkle::Scheme + IndexSize,
     Signature<S>: SignatureEncoding<Repr = Signature<S>> + AsRef<[u8]> + Eq,
     for<'a> Signature<S>: TryFrom<&'a [u8], Error = Error>,
 {
@@ -116,22 +130,27 @@ where
 
 fn signers_and_verifiers<S>()
 where
-    S: MerkleScheme<Height: CacheCompatible> + MessageDigest + IndexSize,
+    S: merkle::Scheme<Height: CacheCompatible> + IndexSize,
     Signature<S>: SignatureEncoding<Repr = Signature<S>> + AsRef<[u8]> + Eq,
     for<'a> Signature<S>: TryFrom<&'a [u8], Error = Error>,
 {
     let mut key = signing_key::<S>();
+    #[cfg(feature = "rand_core")]
     let mut rng = TestRng::default();
     // Each implemented signer and its infallible convenience method is exercised.
     let signatures = [
         key.try_sign(MESSAGE).expect("SignerMut::try_sign"),
         key.sign(MESSAGE),
         key.try_multipart_sign(PARTS).expect("try_multipart_sign"),
+        #[cfg(feature = "rand_core")]
         key.try_sign_with_rng(&mut rng, MESSAGE)
             .expect("RandomizedSignerMut::try_sign_with_rng"),
+        #[cfg(feature = "rand_core")]
         key.sign_with_rng(&mut rng, MESSAGE),
+        #[cfg(feature = "rand_core")]
         key.try_multipart_sign_with_rng(&mut rng, PARTS)
             .expect("RandomizedMultipartSignerMut::try_multipart_sign_with_rng"),
+        #[cfg(feature = "rand_core")]
         key.multipart_sign_with_rng(&mut rng, PARTS),
     ];
     for (index, signature) in signatures.iter().enumerate() {
@@ -141,10 +160,12 @@ where
         );
         check_message(&key.verifying_key, signature);
         check_signature_encoding(signature);
+        #[cfg(feature = "rand_core")]
         if index >= 3 {
             assert!(signature.randomizer.iter().all(|byte| *byte == 0xa5));
         }
     }
+    #[cfg(feature = "rand_core")]
     assert_eq!(rng.bytes_requested, 4 * Element::<S>::default().len());
 
     // Compare contiguous and multipart signing at the same state, using cloned
@@ -155,44 +176,55 @@ where
     assert_eq!(contiguous, multipart);
     assert_ne!(signatures[0].randomizer, signatures[1].randomizer);
 
-    let contiguous = key
-        .try_sign_with_rng(&mut TestRng::default(), MESSAGE)
-        .expect("randomized contiguous signing");
-    let multipart = other
-        .try_multipart_sign_with_rng(&mut TestRng::default(), PARTS)
-        .expect("randomized multipart signing");
-    assert_eq!(contiguous, multipart);
+    #[cfg(feature = "rand_core")]
+    {
+        let contiguous = key
+            .try_sign_with_rng(&mut TestRng::default(), MESSAGE)
+            .expect("randomized contiguous signing");
+        let multipart = other
+            .try_multipart_sign_with_rng(&mut TestRng::default(), PARTS)
+            .expect("randomized multipart signing");
+        assert_eq!(contiguous, multipart);
+    }
 }
 
 fn exhaustion<S>()
 where
-    S: MerkleScheme<Height: CacheCompatible> + MessageDigest + IndexSize,
+    S: merkle::Scheme<Height: CacheCompatible> + IndexSize,
     Signature<S>: SignatureEncoding<Repr = Signature<S>> + AsRef<[u8]> + Eq,
     for<'a> Signature<S>: TryFrom<&'a [u8], Error = Error>,
 {
     let mut key = signing_key::<S>();
+    #[cfg(feature = "rand_core")]
     let mut rng = TestRng::default();
     let capacity = 1u64 << (S::Height::U32 * S::Layers::U32);
     for index in 0..capacity {
-        // Mix all four APIs to check that they share the same index and cache.
+        // Mix the available signing APIs to check that they share the same index and cache.
         let signature = match index % 4 {
             0 => key.try_sign(MESSAGE),
-            1 => key.try_multipart_sign(PARTS),
+            #[cfg(feature = "rand_core")]
             2 => key.try_sign_with_rng(&mut rng, MESSAGE),
-            _ => key.try_multipart_sign_with_rng(&mut rng, PARTS),
+            #[cfg(feature = "rand_core")]
+            3 => key.try_multipart_sign_with_rng(&mut rng, PARTS),
+            _ => key.try_multipart_sign(PARTS),
         }
         .expect("every leaf, including the final one, can sign");
         assert_eq!(signature.index(), index);
         check_message(&key.verifying_key, &signature);
         check_signature_encoding(&signature);
     }
+    #[cfg(feature = "rand_core")]
     let requested = rng.bytes_requested;
     for _ in 0..2 {
         assert!(key.try_sign(MESSAGE).is_err());
         assert!(key.try_multipart_sign(PARTS).is_err());
-        assert!(key.try_sign_with_rng(&mut rng, MESSAGE).is_err());
-        assert!(key.try_multipart_sign_with_rng(&mut rng, PARTS).is_err());
+        #[cfg(feature = "rand_core")]
+        {
+            assert!(key.try_sign_with_rng(&mut rng, MESSAGE).is_err());
+            assert!(key.try_multipart_sign_with_rng(&mut rng, PARTS).is_err());
+        }
     }
+    #[cfg(feature = "rand_core")]
     assert_eq!(
         rng.bytes_requested, requested,
         "exhaustion must precede RNG use"
@@ -215,7 +247,7 @@ const fn hex<const N: usize>(encoded: &str) -> [u8; N] {
 // These are generated reference outputs, not vectors published in the standards.
 fn reference_vector<S>(expected_public_key: &[u8], expected_signature: &[u8])
 where
-    S: MerkleScheme<Height: CacheCompatible> + MessageDigest + IndexSize,
+    S: merkle::Scheme<Height: CacheCompatible> + IndexSize,
     Signature<S>: SignatureEncoding<Repr = Signature<S>> + AsRef<[u8]> + Eq,
     for<'a> Signature<S>: TryFrom<&'a [u8], Error = Error>,
 {
@@ -289,14 +321,32 @@ where
 
 mod rfc {
     use super::*;
+    use hbss::merkle::{Scheme as _, TraversalCache, root_and_path};
     use sha2::{
         Sha256, Sha512,
         digest::{
             XofFixedWrapper,
-            consts::{U1, U2, U5, U32, U64},
+            consts::{U1, U2, U3, U5, U32, U64},
         },
     };
     use xmss::rfc::{self, Rfc};
+
+    #[cfg(feature = "rand_core")]
+    #[test]
+    fn generates_signing_key_from_rng() {
+        use common::Generate;
+
+        type Key = SigningKey<Rfc<Sha256, U2, U1>>;
+        let mut rng = TestRng::default();
+        let mut key = Key::try_generate_from_rng(&mut rng).expect("generate signing key");
+        let seed = [0xa5; 32];
+        assert_eq!(rng.bytes_requested, 3 * seed.len());
+        assert_eq!(key, Key::new(seed.into(), seed.into(), seed.into(), 0));
+
+        let signature = key.try_sign(MESSAGE).expect("sign with generated key");
+        assert_eq!(signature.index(), 0);
+        check_message(&key.verifying_key, &signature);
+    }
 
     #[test]
     fn xmss_signers_and_verifiers() {
@@ -322,6 +372,68 @@ mod rfc {
     #[test]
     fn xmssmt_exhaustion() {
         exhaustion::<Rfc<Sha256, U2, U2>>();
+    }
+
+    #[test]
+    fn signing_key_starts_at_requested_index() {
+        type Scheme = Rfc<Sha256, U2, U3>;
+        let new_key = |index| {
+            SigningKey::<Scheme>::new(
+                [0x42; 32].into(),
+                [0x19; 32].into(),
+                [0x24; 32].into(),
+                index,
+            )
+        };
+        let mut sequential = new_key(0);
+        for index in 0..64 {
+            let expected = sequential.try_sign(MESSAGE).expect("sign sequentially");
+            let mut resumed = new_key(index);
+            assert_eq!(resumed.verifying_key, sequential.verifying_key);
+            assert_eq!(
+                resumed.try_sign(MESSAGE).expect("sign at initial index"),
+                expected
+            );
+            if index < 63 {
+                let expected_next = sequential
+                    .clone()
+                    .try_sign(MESSAGE)
+                    .expect("sign next index");
+                assert_eq!(
+                    resumed.try_sign(MESSAGE).expect("continue signing"),
+                    expected_next
+                );
+            } else {
+                assert!(resumed.try_sign(MESSAGE).is_err());
+            }
+        }
+
+        for index in [64, u64::MAX] {
+            let mut exhausted = new_key(index);
+            assert_eq!(exhausted.verifying_key, sequential.verifying_key);
+            assert!(exhausted.try_sign(MESSAGE).is_err());
+        }
+    }
+
+    #[test]
+    fn traversal_uses_selected_tree_on_upper_layer() {
+        let seed = [0x24; 32].into();
+        let key = [0x42; 32].into();
+        let mut scheme = Rfc::<Sha256, U2, U3>::from(&seed);
+        scheme.index(1 << 4);
+        scheme.layer(1);
+        let mut reference = scheme.clone();
+        let (mut cache, root) = TraversalCache::initialize(&mut scheme, &key, 0);
+
+        for leaf in 0..4 {
+            let (expected_root, expected_path) = root_and_path(&mut reference, &key, leaf);
+            assert_eq!(root, expected_root);
+            assert_eq!(
+                cache.authentication_path(&mut scheme, &key, leaf),
+                Some(expected_path)
+            );
+            assert_eq!(scheme.layer, 1);
+        }
     }
 
     #[test]

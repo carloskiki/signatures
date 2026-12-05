@@ -3,13 +3,12 @@
 use crate::{
     nist::{Nist, Sha256_192},
     rfc::Rfc,
-    wots::Scheme,
 };
-use hbss::Spki;
 use hbss::spki::{
     AlgorithmIdentifier, AssociatedAlgorithmIdentifier,
     der::asn1::{AnyRef, BitStringRef},
 };
+use hbss::{Spki, winternitz};
 use sha2::{
     Sha256, Sha512,
     digest::{
@@ -56,6 +55,7 @@ const fn parameter_id(height: u64, layers: u64, xmss_base: u32, xmssmt_base: u32
         (20, 3) => xmssmt_base + 6,
         (10, 6) => xmssmt_base + 7,
         (5, 12) => xmssmt_base + 8,
+        #[allow(clippy::panic)] // Only for compile-time errors.
         _ => panic!("unsupported XMSS parameter set for SPKI"),
     }
 }
@@ -64,7 +64,7 @@ macro_rules! impl_spki {
     ($scheme:ident, $hash:ty, $xmss_base:expr, $xmssmt_base:expr) => {
         impl<H: Unsigned, L: Unsigned> Spki for $scheme<$hash, H, L>
         where
-            Self: Scheme<Inner = $hash, IvSize = <$hash as OutputSizeUser>::OutputSize>,
+            Self: winternitz::Scheme<Inner = $hash, IvSize = <$hash as OutputSizeUser>::OutputSize>,
         {
             #[cfg(feature = "alloc")]
             // RFC 8391, Sections 4.1.7 and 4.2.2 (public-key size).
