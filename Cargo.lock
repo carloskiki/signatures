@@ -694,8 +694,6 @@ version = "0.1.0"
 dependencies = [
  "criterion 0.8.2",
  "digest",
- "sha2",
- "shake",
  "spki",
 ]
 
@@ -1581,6 +1579,7 @@ version = "0.1.0-pre.1"
 dependencies = [
  "const-hex",
  "criterion 0.8.2",
+ "crypto-common",
  "hbss",
  "hybrid-array",
  "sha2",
