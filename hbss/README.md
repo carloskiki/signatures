@@ -8,7 +8,7 @@ Pure Rust, `no_std` building blocks for implementing hash-based signature
 schemes. The crate provides Winternitz one-time signature (WOTS) traits,
 Merkle tree traversal and authentication paths, and a shared verifying key type.
 
-For signing and verifying messages, see [`lms-signature`], [`xmss`], and
+For signing and verifying messages, consider implementations such as [`lms-signature`], [`xmss`], and
 [`slh-dsa`].
 
 ## Cargo Features
@@ -17,7 +17,6 @@ No features are enabled by default.
 
 - `spki` enables decoding verifying keys from SubjectPublicKeyInfo (SPKI).
 - `alloc` enables DER encoding of verifying keys when used with `spki`.
-- `rfc8391` and `fips205` enable SHA-2 and SHAKE dependencies for scheme tests.
 
 ## License
 

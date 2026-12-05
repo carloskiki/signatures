@@ -1,12 +1,10 @@
 #![no_std]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![doc = include_str!("../README.md")]
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/RustCrypto/media/8f1a9894/logo.svg",
     html_favicon_url = "https://raw.githubusercontent.com/RustCrypto/media/8f1a9894/logo.svg"
 )]
-
-#[cfg(all(feature = "spki", feature = "alloc"))]
-extern crate alloc;
 
 #[cfg(test)]
 extern crate std;
@@ -24,50 +22,14 @@ use digest::{
 };
 
 #[cfg(feature = "spki")]
+mod spki_impl;
+#[cfg(feature = "spki")]
+pub use spki_impl::Spki;
+#[cfg(feature = "spki")]
 pub use spki;
 
-#[cfg(feature = "spki")]
-use spki::{
-    AlgorithmIdentifier, AssociatedAlgorithmIdentifier, Error as KeyError, Result as KeyResult,
-    SubjectPublicKeyInfoRef,
-    der::{self, EncodeValue, Tagged, Writer, asn1::BitStringRef},
-};
-
-#[cfg(all(feature = "spki", feature = "alloc"))]
-use {
-    alloc::vec,
-    spki::{
-        Document, DynAssociatedAlgorithmIdentifier, EncodePublicKey,
-        der::{Encode, FixedTag, Header, Length, SliceWriter, Tag},
-    },
-};
-
-pub mod wots;
-
-/// Merkle tree traversal and authentication path computation.
-pub mod storage;
-
-/// SPKI encoding and decoding for hash-based verifying keys.
-#[cfg(feature = "spki")]
-pub trait Spki: InnerUser<Inner: OutputSizeUser> + IvSizeUser + Sized {
-    /// Returns the byte length of the scheme-specific public key encoding.
-    #[cfg(feature = "alloc")]
-    fn key_len(key: &VerifyingKey<Self>) -> Length;
-
-    /// Writes the scheme-specific public key encoding used by SPKI.
-    ///
-    /// # Errors
-    /// 
-    /// Returns an error if the writer fails.
-    #[cfg(feature = "alloc")]
-    fn encode_key(key: &VerifyingKey<Self>, writer: &mut impl Writer) -> der::Result<()>;
-
-    /// Decodes a scheme-specific public key bit string, returning `None` for malformed input.
-    fn decode_key(key: BitStringRef<'_>) -> Option<VerifyingKey<Self>>;
-}
-
-#[cfg(all(test, any(feature = "rfc8391", feature = "fips205")))]
-mod tests;
+pub mod merkle;
+pub mod winternitz;
 
 /// A hash-based signature verifying key.
 #[repr(C)]
@@ -130,84 +92,6 @@ impl<S: InnerUser<Inner: OutputSizeUser> + IvSizeUser> Hash for VerifyingKey<S> 
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.root.hash(state);
         self.seed.hash(state);
-    }
-}
-
-#[cfg(feature = "spki")]
-impl<S: InnerUser<Inner: OutputSizeUser> + IvSizeUser + AssociatedAlgorithmIdentifier>
-    AssociatedAlgorithmIdentifier for VerifyingKey<S>
-{
-    type Params = S::Params;
-
-    const ALGORITHM_IDENTIFIER: AlgorithmIdentifier<Self::Params> = S::ALGORITHM_IDENTIFIER;
-}
-
-#[cfg(feature = "spki")]
-impl<S: Spki + AssociatedAlgorithmIdentifier> TryFrom<SubjectPublicKeyInfoRef<'_>>
-    for VerifyingKey<S>
-{
-    type Error = KeyError;
-
-    fn try_from(info: SubjectPublicKeyInfoRef<'_>) -> KeyResult<Self> {
-        struct ParameterWriter<'a>(&'a [u8]);
-
-        impl Writer for ParameterWriter<'_> {
-            fn write(&mut self, bytes: &[u8]) -> der::Result<()> {
-                self.0 = self.0.strip_prefix(bytes).ok_or(der::ErrorKind::Failed)?;
-                Ok(())
-            }
-        }
-
-        let expected = S::ALGORITHM_IDENTIFIER;
-        info.algorithm.assert_algorithm_oid(expected.oid)?;
-        match (expected.parameters, info.algorithm.parameters) {
-            (None, None) => {}
-            (Some(expected), Some(actual)) if expected.tag() == actual.tag() => {
-                let mut writer = ParameterWriter(actual.value());
-                expected
-                    .encode_value(&mut writer)
-                    .map_err(|_| KeyError::KeyMalformed)?;
-                if !writer.0.is_empty() {
-                    return Err(KeyError::KeyMalformed);
-                }
-            }
-            _ => return Err(KeyError::KeyMalformed),
-        }
-
-        S::decode_key(info.subject_public_key).ok_or(KeyError::KeyMalformed)
-    }
-}
-
-#[cfg(all(feature = "spki", feature = "alloc"))]
-impl<S: Spki> FixedTag for VerifyingKey<S> {
-    const TAG: Tag = Tag::BitString;
-}
-
-#[cfg(all(feature = "spki", feature = "alloc"))]
-impl<S: Spki> EncodeValue for VerifyingKey<S> {
-    fn value_len(&self) -> der::Result<Length> {
-        S::key_len(self) + Length::ONE
-    }
-
-    fn encode_value(&self, writer: &mut impl Writer) -> der::Result<()> {
-        writer.write_byte(0)?;
-        S::encode_key(self, writer)
-    }
-}
-
-#[cfg(all(feature = "spki", feature = "alloc"))]
-impl<S: Spki + AssociatedAlgorithmIdentifier> EncodePublicKey for VerifyingKey<S> {
-    fn to_public_key_der(&self) -> KeyResult<Document> {
-        let algorithm = self.algorithm_identifier()?;
-        let value_len = (algorithm.encoded_len()? + self.encoded_len()?)?;
-        let mut bytes = vec![0; usize::try_from(value_len.for_tlv(Tag::Sequence)?)?];
-        let mut writer = SliceWriter::new(&mut bytes);
-        Header::new(Tag::Sequence, value_len).encode(&mut writer)?;
-        algorithm.encode(&mut writer)?;
-        self.encode(&mut writer)?;
-        let written = writer.finish()?.len();
-        bytes.truncate(written);
-        Ok(Document::try_from(bytes)?)
     }
 }
 
