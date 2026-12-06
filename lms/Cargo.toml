@@ -15,7 +15,7 @@ keywords = ["crypto", "signature"]
 spki = ["hbss/spki", "hbss/alloc"]
 
 [dependencies]
-digest = "0.11"
+digest = { version = "0.11", features = ["rand_core"] }
 hbss = { path = "../hbss" }
 hybrid-array = { version = "0.4", features = ["extra-sizes", "zeroize", "zerocopy"] }
 sha2 = "0.11"

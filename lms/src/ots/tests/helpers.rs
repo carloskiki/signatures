@@ -1,5 +1,5 @@
 use digest::{Digest, typenum::Unsigned};
-use hbss::wots::{Element, Scheme, Signature};
+use hbss::winternitz::{self, Element, Signature};
 use std::{format, string::String, vec::Vec};
 
 pub(crate) struct SignatureVector<const N: usize> {
@@ -19,28 +19,9 @@ pub(crate) const fn patterned_bytes<const N: usize>(multiplier: u8, addend: u8) 
     result
 }
 
-pub(crate) const fn bytes_from_hex<const N: usize>(value: &str) -> [u8; N] {
-    const fn nibble(value: u8) -> u8 {
-        match value {
-            b'0'..=b'9' => value - b'0',
-            b'a'..=b'f' => value - b'a' + 10,
-            _ => panic!("invalid hexadecimal test-vector byte"),
-        }
-    }
-    let value = value.as_bytes();
-    assert!(value.len() == N * 2);
-    let mut result = [0; N];
-    let mut i = 0;
-    while i < N {
-        result[i] = nibble(value[2 * i]) << 4 | nibble(value[2 * i + 1]);
-        i += 1;
-    }
-    result
-}
-
 pub(crate) fn check<S, const N: usize>(scheme: &S, vector: &SignatureVector<N>, len: usize)
 where
-    S: Scheme,
+    S: winternitz::Scheme,
     Element<S>: From<[u8; N]>,
 {
     let private_key = Element::<S>::from(vector.private_key);
@@ -114,3 +95,4 @@ where
         assert_eq!(digits.next(), None);
     }
 }
+use crate::test_support::bytes_from_hex;

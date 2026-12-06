@@ -12,8 +12,8 @@ use digest::{
 };
 use hbss::{
     VerifyingKey,
-    storage::{CacheCompatible, root_and_path},
-    wots::{Element, MerkleScheme, MessageDigest},
+    merkle::{self, CacheCompatible, root_and_path},
+    winternitz::Element,
 };
 use signature::{
     Error, MultipartVerifier, RandomizedMultipartSignerMut, RandomizedSignerMut, Verifier,
@@ -24,6 +24,9 @@ use zeroize::ZeroizeOnDrop;
 
 #[cfg(feature = "spki")]
 mod spki;
+
+#[cfg(test)]
+pub(crate) mod tests;
 
 /// HSS parameters with the LMS schemes in a tuple ordered from root to leaf.
 #[derive(Debug)]
@@ -40,9 +43,9 @@ pub trait Hypertree: sealed::Sealed {
     /// Number of signed child public keys (`Nspk` in RFC 8554).
     const N: u32;
     /// The top LMS scheme, whose key verifies the first signature.
-    type Root: MerkleScheme + LmsParameters;
+    type Root: merkle::Scheme + LmsParameters;
     /// The bottom LMS scheme, which signs the message.
-    type Leaf: MerkleScheme + LmsParameters + MessageDigest;
+    type Leaf: merkle::Scheme + LmsParameters;
     /// The [`Hss`] parameters above `Leaf`, or `()` for a single-level hierarchy.
     type Trunk;
     /// A tuple of private signing keys above `Leaf`, ordered from root to leaf.
@@ -92,7 +95,7 @@ macro_rules! impl_hypertree {
     ($leaf:ident) => {
         impl<$leaf> sealed::Sealed for Hss<($leaf,)> {}
 
-        impl<$leaf: MerkleScheme + LmsParameters + MessageDigest> Hypertree for Hss<($leaf,)> {
+        impl<$leaf: merkle::Scheme + LmsParameters> Hypertree for Hss<($leaf,)> {
             const N: u32 = 0;
             type Root = $leaf;
             type Leaf = $leaf;
@@ -132,9 +135,9 @@ macro_rules! impl_hypertree {
 
         impl<$($ancestor,)* $parent, $leaf> Hypertree for Hss<($($ancestor,)* $parent, $leaf)>
         where
-            $($ancestor: MerkleScheme + LmsParameters,)*
-            $parent: MerkleScheme + LmsParameters + MessageDigest,
-            $leaf: MerkleScheme + LmsParameters + MessageDigest,
+            $($ancestor: merkle::Scheme + LmsParameters,)*
+            $parent: merkle::Scheme + LmsParameters,
+            $leaf: merkle::Scheme + LmsParameters,
             Hss<($($ancestor,)* $parent,)>: Hypertree<
                 Root = $root,
                 Leaf = $parent,
@@ -206,7 +209,7 @@ impl_hypertree!(S1 key1, S2 key2, S3 key3, S4 key4, S5 key5, S6 key6; S7; S8);
 
 /// The signing state for the active HSS branch.
 #[derive(Debug, ZeroizeOnDrop)]
-pub struct SigningKey<H: Hypertree<Leaf: MerkleScheme<Height: CacheCompatible>>> {
+pub struct SigningKey<H: Hypertree<Leaf: merkle::Scheme<Height: CacheCompatible>>> {
     /// Upper LMS keys used to sign replacement child trees.
     pub upper_signing_keys: H::UpperSigningKeys,
     /// The signed child public keys for the active branch.
@@ -216,7 +219,7 @@ pub struct SigningKey<H: Hypertree<Leaf: MerkleScheme<Height: CacheCompatible>>>
     pub message_signing_key: lms::SigningKey<H::Leaf>,
 }
 
-impl<H: Hypertree<Leaf: MerkleScheme<Height: CacheCompatible>>> RandomizedSignerMut<Signature<H>>
+impl<H: Hypertree<Leaf: merkle::Scheme<Height: CacheCompatible>>> RandomizedSignerMut<Signature<H>>
     for SigningKey<H>
 {
     fn try_sign_with_rng<R: TryCryptoRng + ?Sized>(
@@ -228,7 +231,7 @@ impl<H: Hypertree<Leaf: MerkleScheme<Height: CacheCompatible>>> RandomizedSigner
     }
 }
 
-impl<H: Hypertree<Leaf: MerkleScheme<Height: CacheCompatible>>>
+impl<H: Hypertree<Leaf: merkle::Scheme<Height: CacheCompatible>>>
     RandomizedMultipartSignerMut<Signature<H>> for SigningKey<H>
 {
     fn try_multipart_sign_with_rng<R: TryCryptoRng + ?Sized>(
@@ -252,8 +255,11 @@ impl<H: Hypertree<Leaf: MerkleScheme<Height: CacheCompatible>>>
 
         // Commit the replacement branch only after every randomized signing operation succeeds.
         let material = UpperSigningKey::<H::Leaf>::generate(rng)?;
-        let mut leaf =
-            lms::SigningKey::new(material.private_seed.clone(), material.identifier.clone());
+        let mut leaf = lms::SigningKey::new(
+            material.private_seed.clone(),
+            material.identifier.clone(),
+            0,
+        );
         let (upper, signed_public_keys) = H::replace_leaf(
             self.upper_signing_keys.clone(),
             &self.signed_public_keys,
@@ -276,7 +282,7 @@ impl<H: Hypertree<Leaf: MerkleScheme<Height: CacheCompatible>>>
 ///
 /// Cloning duplicates the signing state. Use only one copy for signing.
 #[derive(ZeroizeOnDrop)]
-pub struct UpperSigningKey<S: MerkleScheme + LmsParameters> {
+pub struct UpperSigningKey<S: merkle::Scheme + LmsParameters> {
     /// Secret seed used to derive this tree's LM-OTS private keys.
     pub private_seed: Element<S>,
     /// Public identifier of this tree.
@@ -287,7 +293,7 @@ pub struct UpperSigningKey<S: MerkleScheme + LmsParameters> {
     pub next_leaf: u32,
 }
 
-impl<S: MerkleScheme + LmsParameters> Clone for UpperSigningKey<S> {
+impl<S: merkle::Scheme + LmsParameters> Clone for UpperSigningKey<S> {
     fn clone(&self) -> Self {
         Self {
             private_seed: self.private_seed.clone(),
@@ -297,7 +303,7 @@ impl<S: MerkleScheme + LmsParameters> Clone for UpperSigningKey<S> {
     }
 }
 
-impl<S: MerkleScheme + LmsParameters> fmt::Debug for UpperSigningKey<S> {
+impl<S: merkle::Scheme + LmsParameters> fmt::Debug for UpperSigningKey<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("UpperSigningKey")
             .field("identifier", &self.identifier)
@@ -306,7 +312,7 @@ impl<S: MerkleScheme + LmsParameters> fmt::Debug for UpperSigningKey<S> {
     }
 }
 
-impl<S: MerkleScheme + LmsParameters> UpperSigningKey<S> {
+impl<S: merkle::Scheme + LmsParameters> UpperSigningKey<S> {
     fn generate(rng: &mut (impl TryCryptoRng + ?Sized)) -> Result<Self, Error> {
         let mut key = Self {
             private_seed: Element::<S>::default(),
@@ -325,8 +331,8 @@ impl<S: MerkleScheme + LmsParameters> UpperSigningKey<S> {
     }
 }
 
-impl<S: MerkleScheme + LmsParameters + MessageDigest> UpperSigningKey<S> {
-    fn sign_child<Child: MerkleScheme + LmsParameters>(
+impl<S: merkle::Scheme + LmsParameters> UpperSigningKey<S> {
+    fn sign_child<Child: merkle::Scheme + LmsParameters>(
         &mut self,
         child: &VerifyingKey<Child>,
         rng: &mut (impl TryCryptoRng + ?Sized),
@@ -336,6 +342,7 @@ impl<S: MerkleScheme + LmsParameters + MessageDigest> UpperSigningKey<S> {
             .map_err(|_| Error::new())?;
         let index = self.next_leaf;
         let mut scheme = S::inner_iv_init(S::Inner::new(), &self.identifier);
+        scheme.layer(0);
         let (root, path) = root_and_path(&mut scheme, &self.private_seed, index);
         self.next_leaf += 1;
         let lms_typecode = Child::TYPECODE.to_be_bytes();
@@ -349,7 +356,7 @@ impl<S: MerkleScheme + LmsParameters + MessageDigest> UpperSigningKey<S> {
         let signature = lms::sign_lms(
             &mut scheme,
             &self.private_seed,
-            &root,
+            &self.identifier,
             index,
             path,
             randomizer,
@@ -380,7 +387,7 @@ pub struct Signature<H: Hypertree> {
 /// The signed public keys above a level, followed by the signed key for that level.
 #[repr(C)]
 #[derive(Debug, FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned)]
-pub struct SignatureLink<Parent: Hypertree, Child: MerkleScheme + LmsParameters> {
+pub struct SignatureLink<Parent: Hypertree, Child: merkle::Scheme + LmsParameters> {
     /// The signed public keys from the root through the parent level.
     pub previous: Parent::SignedPublicKeys,
     /// The parent LMS signature over the child public key fields below.
@@ -395,7 +402,7 @@ pub struct SignatureLink<Parent: Hypertree, Child: MerkleScheme + LmsParameters>
     pub root: Element<Child>,
 }
 
-impl<Parent: Hypertree, Child: MerkleScheme + LmsParameters> Clone
+impl<Parent: Hypertree, Child: merkle::Scheme + LmsParameters> Clone
     for SignatureLink<Parent, Child>
 {
     fn clone(&self) -> Self {
@@ -410,7 +417,7 @@ impl<Parent: Hypertree, Child: MerkleScheme + LmsParameters> Clone
     }
 }
 
-impl<Parent: Hypertree, Child: MerkleScheme + LmsParameters> SignatureLink<Parent, Child> {
+impl<Parent: Hypertree, Child: merkle::Scheme + LmsParameters> SignatureLink<Parent, Child> {
     fn verify_chain(&self, root: VerifyingKey<Parent::Root>) -> Result<VerifyingKey<Child>, Error> {
         if self.lms_typecode.get() != Child::TYPECODE
             || self.lmots_typecode.get() != Child::Ots::TYPECODE

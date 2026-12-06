@@ -1,34 +1,37 @@
-use super::helpers::{SignatureVector, bytes_from_hex, check, patterned_bytes};
-use crate::ots::LmOts;
+use super::helpers::{SignatureVector, check, patterned_bytes};
+use crate::ots::{LmOts, message_digest};
+use crate::test_support::bytes_from_hex;
 use digest::{
     Digest, Output,
     common::InnerIvInit,
     consts::{U16, U24},
 };
-use hbss::{TruncateWrapper, wots::MessageDigest};
+use hbss::{TruncateWrapper, winternitz};
 
 // Reference values generated independently with Python hashlib, including
 // checksum digit extraction from the left-aligned two-byte checksum.
 fn check_digest<D: Digest + Clone, const N: usize, const W: u8>(
     len: usize,
-    message_digest: &str,
+    expected_digest: &str,
     signature_hash: &'static str,
     public_key: &'static str,
 ) where
-    LmOts<D, W>: MessageDigest<Inner = D, IvSize = U16>,
+    LmOts<D, W>: winternitz::Scheme<Inner = D, IvSize = U16>,
     Output<D>: From<[u8; N]>,
 {
-    let mut scheme = LmOts::<D, W>::inner_iv_init(D::new(), (&patterned_bytes(1, 0)).into());
+    let identifier = patterned_bytes(1, 0);
+    let mut scheme = LmOts::<D, W>::inner_iv_init(D::new(), (&identifier).into());
     scheme.address = 0x01234567;
-    let message = scheme.message_digest(
-        &[b"LM-OTS ", b"test message"],
+    let message = message_digest::<D>(
+        &identifier,
+        scheme.address,
         &patterned_bytes::<N>(3, 37).into(),
-        &Output::<D>::default(),
+        &[b"LM-OTS ", b"test message"],
     );
-    assert_eq!(message.as_slice(), bytes_from_hex::<N>(message_digest));
+    assert_eq!(message.as_slice(), bytes_from_hex::<N>(expected_digest));
     let vector = SignatureVector {
         private_key: patterned_bytes::<N>(73, 19),
-        message: bytes_from_hex::<N>(message_digest),
+        message: bytes_from_hex::<N>(expected_digest),
         signature_hash,
         public_key,
     };

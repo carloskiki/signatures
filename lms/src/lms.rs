@@ -14,14 +14,14 @@ use core::{
 use digest::{
     Digest,
     array::{Array, ArraySize},
-    common::{InnerIvInit, InnerUser, Iv, IvSizeUser},
-    consts::{U1, U5, U10, U15, U16, U20, U25, U64},
-    typenum::{IsLessOrEqual, True, Unsigned},
+    common::{Generate, InnerIvInit, InnerUser, Iv, IvSizeUser},
+    consts::{U1, U5, U10, U15, U16, U20, U25, U32, U64},
+    typenum::{IsLessOrEqual, NonZero, True, Unsigned},
 };
 pub use hbss::VerifyingKey;
 use hbss::{
-    storage::{CacheCompatible, TraversalCache},
-    wots::{self, Element, MerkleScheme, MessageDigest, Scheme},
+    merkle::{self, CacheCompatible, TraversalCache, root_from_signature},
+    winternitz::{self, Element},
 };
 use signature::{
     Error, KeypairRef, MultipartVerifier, RandomizedMultipartSignerMut, RandomizedSignerMut,
@@ -35,12 +35,15 @@ use zerocopy::{
 const D_LEAF: u16 = 0x8282;
 const D_INTR: u16 = 0x8383;
 
+#[cfg(test)]
+mod tests;
+
 /// LMS using digest `D`, tree height `H`, and `W` bits per LM-OTS digit.
 ///
 /// Heights must be less than 32 so that node addresses fit in `u32`;
 /// `W` is 1, 2, 4, or 8. The same digest is used for LM-OTS and tree nodes.
 /// RFC 8554 and RFC 9858 define typecodes at heights 5, 10, 15, 20, and 25.
-/// Other parameters can be used through [`Scheme`] and [`MerkleScheme`].
+/// Other parameters can be used through [`winternitz::Scheme`] and [`merkle::Scheme`].
 #[derive(Clone, Debug)]
 pub struct Lms<D, H, const W: u8> {
     ots: LmOts<D, W>,
@@ -71,11 +74,11 @@ impl<D: Digest, H: Unsigned, const W: u8> InnerIvInit for Lms<D, H, W> {
     }
 }
 
-impl<D: Digest + Clone, H: Unsigned, const W: u8> Scheme for Lms<D, H, W>
+impl<D: Digest + Clone, H: Unsigned, const W: u8> winternitz::Scheme for Lms<D, H, W>
 where
-    LmOts<D, W>: Scheme<Inner = D>,
+    LmOts<D, W>: winternitz::Scheme<Inner = D>,
 {
-    type SignatureLength = <LmOts<D, W> as Scheme>::SignatureLength;
+    type SignatureLength = <LmOts<D, W> as winternitz::Scheme>::SignatureLength;
     const W: u8 = W;
 
     fn chain(&self, chain_index: u16, hash_index: u8, element: &Element<Self>) -> Element<Self> {
@@ -101,10 +104,11 @@ where
     }
 }
 
-impl<D: Digest + Clone, H, const W: u8> MerkleScheme for Lms<D, H, W>
+impl<D: Digest + Clone, H, const W: u8> merkle::Scheme for Lms<D, H, W>
 where
-    LmOts<D, W>: Scheme<Inner = D>,
-    H: ArraySize + Mul<U1, Output: IsLessOrEqual<U64, Output = True>>,
+    LmOts<D, W>: winternitz::Scheme<Inner = D>,
+    H: ArraySize + NonZero + IsLessOrEqual<U32, Output = True>,
+    U1: Mul<H, Output: IsLessOrEqual<U64, Output = True>>,
 {
     type Height = H;
     type Layers = U1;
@@ -147,20 +151,6 @@ where
     }
 }
 
-impl<D: Digest + Clone, H: Unsigned, const W: u8> MessageDigest for Lms<D, H, W>
-where
-    LmOts<D, W>: MessageDigest<Inner = D>,
-{
-    fn message_digest(
-        &self,
-        message: &[&[u8]],
-        randomizer: &Element<Self>,
-        root: &Element<Self>,
-    ) -> Element<Self> {
-        self.ots.message_digest(message, randomizer, root)
-    }
-}
-
 macro_rules! impl_parameters {
     ($digest:ty, $name:literal, $first_typecode:literal) => {
         impl<H: Unsigned, const W: u8> TypeCode for Lms<$digest, H, W> {
@@ -177,7 +167,7 @@ macro_rules! impl_parameters {
 
         impl<H: Unsigned, const W: u8> LmsParameters for Lms<$digest, H, W>
         where
-            LmOts<$digest, W>: Scheme<Inner = $digest>,
+            LmOts<$digest, W>: winternitz::Scheme<Inner = $digest>,
         {
             type Ots = LmOts<$digest, W>;
         }
@@ -240,23 +230,27 @@ pub type LmsShakeM24H20<const W: u8 = 4> = Lms<Shake256_192, U20, W>;
 pub type LmsShakeM24H25<const W: u8 = 4> = Lms<Shake256_192, U25, W>;
 
 /// LMS parameters.
-pub trait LmsParameters: Scheme + TypeCode {
+pub trait LmsParameters: winternitz::Scheme + TypeCode {
     /// The one-time signature scheme used for the tree's leaves.
-    type Ots: Scheme<Inner = Self::Inner, SignatureLength = Self::SignatureLength> + TypeCode;
+    type Ots: winternitz::Scheme<Inner = Self::Inner, SignatureLength = Self::SignatureLength>
+        + TypeCode;
 }
 
 /// An LMS signature encoded in the RFC 8554, Section 5.4 wire format.
 #[repr(C)]
 #[derive(FromBytes, Immutable, KnownLayout, Unaligned, IntoBytes, ByteEq, ByteHash)]
-pub struct Signature<S: MerkleScheme + LmsParameters> {
+pub struct Signature<S: merkle::Scheme + LmsParameters> {
+    /// The index of the leaf that signed the message.
     pub index: big_endian::U32,
+    /// The LM-OTS signature of the message.
     pub ots_signature: ots::Signature<S::Ots>,
+    /// The typecode of the LMS scheme used to sign the message.
     pub typecode: big_endian::U32,
     /// The path from the signing leaf to the root, starting at the leaf.
     pub authentication_path: Array<Element<S>, S::Height>,
 }
 
-impl<S: MerkleScheme + LmsParameters> Clone for Signature<S> {
+impl<S: merkle::Scheme + LmsParameters> Clone for Signature<S> {
     fn clone(&self) -> Self {
         Self {
             index: self.index,
@@ -267,14 +261,14 @@ impl<S: MerkleScheme + LmsParameters> Clone for Signature<S> {
     }
 }
 
-impl<S: MerkleScheme + LmsParameters> Copy for Signature<S>
+impl<S: merkle::Scheme + LmsParameters> Copy for Signature<S>
 where
     ots::Signature<S::Ots>: Copy,
     Array<Element<S>, S::Height>: Copy,
 {
 }
 
-impl<S: MerkleScheme + LmsParameters> Debug for Signature<S> {
+impl<S: merkle::Scheme + LmsParameters> Debug for Signature<S> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Signature")
             .field("index", &self.index.get())
@@ -285,7 +279,7 @@ impl<S: MerkleScheme + LmsParameters> Debug for Signature<S> {
     }
 }
 
-impl<S: MerkleScheme + LmsParameters> PartialOrd for Signature<S>
+impl<S: merkle::Scheme + LmsParameters> PartialOrd for Signature<S>
 where
     Self: IntoBytes + Immutable,
 {
@@ -294,7 +288,7 @@ where
     }
 }
 
-impl<S: MerkleScheme + LmsParameters> Ord for Signature<S>
+impl<S: merkle::Scheme + LmsParameters> Ord for Signature<S>
 where
     Self: IntoBytes + Immutable,
 {
@@ -303,7 +297,7 @@ where
     }
 }
 
-impl<S: MerkleScheme + LmsParameters> AsRef<[u8]> for Signature<S>
+impl<S: merkle::Scheme + LmsParameters> AsRef<[u8]> for Signature<S>
 where
     Self: IntoBytes + Immutable,
 {
@@ -312,7 +306,7 @@ where
     }
 }
 
-impl<'a, S: MerkleScheme + LmsParameters> TryFrom<&'a [u8]> for Signature<S>
+impl<'a, S: merkle::Scheme + LmsParameters> TryFrom<&'a [u8]> for Signature<S>
 where
     Self: FromBytes,
 {
@@ -324,7 +318,7 @@ where
     }
 }
 
-impl<S: MerkleScheme + LmsParameters> SignatureEncoding for Signature<S>
+impl<S: merkle::Scheme + LmsParameters> SignatureEncoding for Signature<S>
 where
     Self: Copy + FromBytes + IntoBytes + Immutable + 'static,
 {
@@ -343,7 +337,7 @@ where
 ///
 /// Cloning a key duplicates its signing state. Never use both copies to sign.
 #[derive(zeroize::ZeroizeOnDrop)]
-pub struct SigningKey<S: MerkleScheme<Height: CacheCompatible>> {
+pub struct SigningKey<S: merkle::Scheme<Height: CacheCompatible>> {
     /// The secret seed used to derive all LM-OTS private keys.
     pub private_seed: Element<S>,
     /// The corresponding LMS verifying key.
@@ -355,18 +349,21 @@ pub struct SigningKey<S: MerkleScheme<Height: CacheCompatible>> {
     storage: TraversalCache<S>,
 }
 
-impl<S: MerkleScheme<Height: CacheCompatible>> SigningKey<S> {
-    /// Initializes a signing key and its traversal cache at leaf zero.
+impl<S: merkle::Scheme<Height: CacheCompatible>> SigningKey<S> {
+    /// Initializes a signing key and its traversal cache at `initial_index`.
     ///
-    /// Both the private seed and the public identifier must be uniformly random.
-    pub fn new(private_seed: Element<S>, seed: impl Into<Iv<S>>) -> Self {
+    /// For a fresh key, use index zero and a uniformly random private seed and public identifier.
+    /// When restoring a key, use the next unused index for those inputs. An index outside the
+    /// tree's capacity produces an exhausted key.
+    pub fn new(private_seed: Element<S>, seed: impl Into<Iv<S>>, initial_index: u32) -> Self {
         let seed = seed.into();
         let mut scheme = S::inner_iv_init(S::Inner::new(), &seed);
-        let (storage, root) = TraversalCache::initialize(&mut scheme, &private_seed);
+        scheme.layer(0);
+        let (storage, root) = TraversalCache::initialize(&mut scheme, &private_seed, initial_index);
         Self {
             private_seed,
             verifying_key: VerifyingKey { root, seed },
-            index: 0,
+            index: initial_index,
             storage,
         }
     }
@@ -376,7 +373,7 @@ impl<S: MerkleScheme<Height: CacheCompatible>> SigningKey<S> {
     }
 }
 
-impl<S: MerkleScheme<Height: CacheCompatible>> Debug for SigningKey<S> {
+impl<S: merkle::Scheme<Height: CacheCompatible>> Debug for SigningKey<S> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("SigningKey")
             .field("index", &self.index)
@@ -385,7 +382,15 @@ impl<S: MerkleScheme<Height: CacheCompatible>> Debug for SigningKey<S> {
     }
 }
 
-impl<S: MerkleScheme<Height: CacheCompatible>> PartialEq for SigningKey<S> {
+impl<S: merkle::Scheme<Height: CacheCompatible>> Generate for SigningKey<S> {
+    fn try_generate_from_rng<R: TryCryptoRng + ?Sized>(rng: &mut R) -> Result<Self, R::Error> {
+        let private_seed = Element::<S>::try_generate_from_rng(rng)?;
+        let identifier = Iv::<S>::try_generate_from_rng(rng)?;
+        Ok(Self::new(private_seed, identifier, 0))
+    }
+}
+
+impl<S: merkle::Scheme<Height: CacheCompatible>> PartialEq for SigningKey<S> {
     fn eq(&self, other: &Self) -> bool {
         self.index == other.index
             && self.private_seed == other.private_seed
@@ -394,26 +399,15 @@ impl<S: MerkleScheme<Height: CacheCompatible>> PartialEq for SigningKey<S> {
     }
 }
 
-impl<S: MerkleScheme<Height: CacheCompatible>> Eq for SigningKey<S> {}
+impl<S: merkle::Scheme<Height: CacheCompatible>> Eq for SigningKey<S> {}
 
-impl<S: MerkleScheme<Height: CacheCompatible>> PartialOrd for SigningKey<S> {
+impl<S: merkle::Scheme<Height: CacheCompatible>> PartialOrd for SigningKey<S> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        (
-            &self.index,
-            &self.private_seed,
-            &self.verifying_key,
-            &self.storage,
-        )
-            .partial_cmp(&(
-                &other.index,
-                &other.private_seed,
-                &other.verifying_key,
-                &other.storage,
-            ))
+        self.cmp(other).into()
     }
 }
 
-impl<S: MerkleScheme<Height: CacheCompatible>> Ord for SigningKey<S> {
+impl<S: merkle::Scheme<Height: CacheCompatible>> Ord for SigningKey<S> {
     fn cmp(&self, other: &Self) -> Ordering {
         (
             &self.index,
@@ -430,7 +424,7 @@ impl<S: MerkleScheme<Height: CacheCompatible>> Ord for SigningKey<S> {
     }
 }
 
-impl<S: MerkleScheme<Height: CacheCompatible>> Hash for SigningKey<S> {
+impl<S: merkle::Scheme<Height: CacheCompatible>> Hash for SigningKey<S> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.index.hash(state);
         self.private_seed.hash(state);
@@ -439,7 +433,7 @@ impl<S: MerkleScheme<Height: CacheCompatible>> Hash for SigningKey<S> {
     }
 }
 
-impl<S: MerkleScheme<Height: CacheCompatible>> Clone for SigningKey<S> {
+impl<S: merkle::Scheme<Height: CacheCompatible>> Clone for SigningKey<S> {
     fn clone(&self) -> Self {
         Self {
             private_seed: self.private_seed.clone(),
@@ -450,18 +444,18 @@ impl<S: MerkleScheme<Height: CacheCompatible>> Clone for SigningKey<S> {
     }
 }
 
-impl<S: MerkleScheme<Height: CacheCompatible>> KeypairRef for SigningKey<S> {
+impl<S: merkle::Scheme<Height: CacheCompatible>> KeypairRef for SigningKey<S> {
     type VerifyingKey = VerifyingKey<S>;
 }
 
-impl<S: MerkleScheme<Height: CacheCompatible>> AsRef<VerifyingKey<S>> for SigningKey<S> {
+impl<S: merkle::Scheme<Height: CacheCompatible>> AsRef<VerifyingKey<S>> for SigningKey<S> {
     fn as_ref(&self) -> &VerifyingKey<S> {
         &self.verifying_key
     }
 }
 
-impl<S: MerkleScheme<Height: CacheCompatible> + LmsParameters + MessageDigest>
-    RandomizedSignerMut<Signature<S>> for SigningKey<S>
+impl<S: merkle::Scheme<Height: CacheCompatible> + LmsParameters> RandomizedSignerMut<Signature<S>>
+    for SigningKey<S>
 {
     fn try_sign_with_rng<R: TryCryptoRng + ?Sized>(
         &mut self,
@@ -472,7 +466,7 @@ impl<S: MerkleScheme<Height: CacheCompatible> + LmsParameters + MessageDigest>
     }
 }
 
-impl<S: MerkleScheme<Height: CacheCompatible> + LmsParameters + MessageDigest>
+impl<S: merkle::Scheme<Height: CacheCompatible> + LmsParameters>
     RandomizedMultipartSignerMut<Signature<S>> for SigningKey<S>
 {
     fn try_multipart_sign_with_rng<R: TryCryptoRng + ?Sized>(
@@ -490,6 +484,7 @@ impl<S: MerkleScheme<Height: CacheCompatible> + LmsParameters + MessageDigest>
 
         // Consume the one-time key before performing any signing operations.
         let mut scheme = S::inner_iv_init(S::Inner::new(), &self.verifying_key.seed);
+        scheme.layer(0);
         let authentication_path = self
             .storage
             .authentication_path(&mut scheme, &self.private_seed, index)
@@ -498,7 +493,7 @@ impl<S: MerkleScheme<Height: CacheCompatible> + LmsParameters + MessageDigest>
         Ok(sign_lms(
             &mut scheme,
             &self.private_seed,
-            &self.verifying_key.root,
+            &self.verifying_key.seed,
             index,
             authentication_path,
             randomizer,
@@ -507,17 +502,17 @@ impl<S: MerkleScheme<Height: CacheCompatible> + LmsParameters + MessageDigest>
     }
 }
 
-pub(super) fn sign_lms<S: MerkleScheme + LmsParameters + MessageDigest>(
+pub(super) fn sign_lms<S: merkle::Scheme + LmsParameters>(
     scheme: &mut S,
     private_seed: &Element<S>,
-    root: &Element<S>,
+    identifier: &Iv<S>,
     index: u32,
     authentication_path: Array<Element<S>, S::Height>,
     randomizer: Element<S>,
     message: &[&[u8]],
 ) -> Signature<S> {
     scheme.leaf(index);
-    let digest = scheme.message_digest(message, &randomizer, root);
+    let digest = ots::message_digest::<S::Inner>(identifier, index, &randomizer, message);
     let signature = scheme.sign(private_seed, &digest);
     Signature {
         index: index.into(),
@@ -531,9 +526,7 @@ pub(super) fn sign_lms<S: MerkleScheme + LmsParameters + MessageDigest>(
     }
 }
 
-impl<S: MerkleScheme + LmsParameters + MessageDigest> MultipartVerifier<Signature<S>>
-    for VerifyingKey<S>
-{
+impl<S: merkle::Scheme + LmsParameters> MultipartVerifier<Signature<S>> for VerifyingKey<S> {
     fn multipart_verify(&self, message: &[&[u8]], signature: &Signature<S>) -> Result<(), Error> {
         let index = signature.index.get();
         if signature.typecode.get() != S::TYPECODE
@@ -542,20 +535,22 @@ impl<S: MerkleScheme + LmsParameters + MessageDigest> MultipartVerifier<Signatur
         {
             return Err(Error::new());
         }
-        let mut scheme = S::inner_iv_init(S::Inner::new(), &self.seed);
-        scheme.leaf(index);
-        let digest =
-            scheme.message_digest(message, &signature.ots_signature.randomizer, &self.root);
+        let digest = ots::message_digest::<S::Inner>(
+            &self.seed,
+            index,
+            &signature.ots_signature.randomizer,
+            message,
+        );
         let signatures = core::iter::once((
             &signature.ots_signature.signature,
             signature.authentication_path.as_slice(),
         ));
-        let root = wots::root::<S>(&self.seed, u64::from(index), &digest, signatures);
+        let root = root_from_signature::<S>(&self.seed, u64::from(index), &digest, signatures);
         (root == self.root).then_some(()).ok_or_else(Error::new)
     }
 }
 
-impl<S: MerkleScheme + LmsParameters + MessageDigest> Verifier<Signature<S>> for VerifyingKey<S> {
+impl<S: merkle::Scheme + LmsParameters> Verifier<Signature<S>> for VerifyingKey<S> {
     fn verify(&self, message: &[u8], signature: &Signature<S>) -> Result<(), Error> {
         self.multipart_verify(&[message], signature)
     }

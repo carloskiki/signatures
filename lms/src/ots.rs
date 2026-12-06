@@ -1,5 +1,8 @@
 //! Leighton-Micali one-time signatures (LM-OTS).
 
+#[cfg(test)]
+mod tests;
+
 use core::{
     fmt::Debug,
     ops::{Add, Div, Mul},
@@ -7,12 +10,12 @@ use core::{
 use digest::{
     Digest, Output,
     array::ArraySize,
-    common::{InnerIvInit, InnerUser, Iv, IvSizeUser},
+    common::{Generate, InnerIvInit, InnerUser, Iv, IvSizeUser},
     consts::{U1, U2, U4, U8, U12, U16, U30, U255},
     typenum::{Log2, Logarithm2, Prod, Quot, Sum, Unsigned},
 };
 pub use hbss::VerifyingKey;
-use hbss::wots::{self, Element, MessageDigest, Scheme};
+use hbss::winternitz::{self, Element};
 use signature::{Error, MultipartVerifier, SignatureEncoding, Verifier, rand_core::TryCryptoRng};
 use zerocopy::{
     ByteEq, ByteHash, FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned, big_endian,
@@ -79,31 +82,27 @@ impl<D: Digest + Clone, const W: u8> LmOts<D, W> {
     }
 }
 
-impl<D: Digest + Clone, const W: u8> MessageDigest for LmOts<D, W>
-where
-    Self: Scheme<Inner = D>,
-{
-    /// Computes the LM-OTS message digest Q using the randomizer C.
-    /// LM-OTS does not include a Merkle root in this hash.
-    fn message_digest(
-        &self,
-        message: &[&[u8]],
-        randomizer: &Element<Self>,
-        _root: &Element<Self>,
-    ) -> Element<Self> {
-        let mut digest = self.digest_state();
-        digest.update(D_MESG.to_be_bytes());
-        digest.update(randomizer);
-        for part in message {
-            digest.update(part);
-        }
-        digest.finalize()
+/// Computes the LM-OTS message digest Q from I, q, D_MESG, C, and the message.
+pub(crate) fn message_digest<D: Digest>(
+    identifier: &[u8],
+    index: u32,
+    randomizer: &Output<D>,
+    message: &[&[u8]],
+) -> Output<D> {
+    let mut digest = D::new();
+    digest.update(identifier);
+    digest.update(index.to_be_bytes());
+    digest.update(D_MESG.to_be_bytes());
+    digest.update(randomizer);
+    for part in message {
+        digest.update(part);
     }
+    digest.finalize()
 }
 
 macro_rules! impl_scheme {
     ($width:ty, $digits_per_byte:ty, $checksum_factor:ty) => {
-        impl<D: Digest + Clone> Scheme for LmOts<D, { <$width>::U8 }>
+        impl<D: Digest + Clone> winternitz::Scheme for LmOts<D, { <$width>::U8 }>
         where
             D::OutputSize: Mul<$digits_per_byte>
                 + Mul<$checksum_factor, Output: Logarithm2<Output: Div<$width>>>,
@@ -134,10 +133,9 @@ macro_rules! impl_scheme {
 
             #[allow(clippy::integer_division_remainder_used)]
             fn encode(message: &Element<Self>) -> impl Iterator<Item = u8> {
-                wots::encode::<{ <$width>::U8 }>(
-                    message,
-                    Self::SignatureLength::USIZE - D::OutputSize::USIZE * (8 / <$width>::USIZE),
-                )
+                let checksum_digits =
+                    Self::SignatureLength::USIZE - D::OutputSize::USIZE * (8 / <$width>::USIZE);
+                winternitz::encode_with_checksum::<{ <$width>::U8 }>(message, checksum_digits)
             }
 
             fn compress(&self, elements: impl IntoIterator<Item = Element<Self>>) -> Element<Self> {
@@ -222,16 +220,16 @@ pub type LmOtsShakeN24W8 = LmOts<Shake256_192, 8>;
 /// An LM-OTS signature in RFC 8554.
 #[repr(C)]
 #[derive(Immutable, FromBytes, IntoBytes, Unaligned, KnownLayout, ByteEq, ByteHash)]
-pub struct Signature<S: Scheme> {
+pub struct Signature<S: winternitz::Scheme> {
     /// The LM-OTS typecode.
     pub typecode: big_endian::U32,
     /// The LM-OTS randomizer C.
     pub randomizer: Element<S>,
     /// The LM-OTS chain elements Y.
-    pub signature: wots::Signature<S>,
+    pub signature: winternitz::Signature<S>,
 }
 
-impl<S: Scheme> Debug for Signature<S> {
+impl<S: winternitz::Scheme> Debug for Signature<S> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Signature")
             .field("typecode", &self.typecode.get())
@@ -241,7 +239,7 @@ impl<S: Scheme> Debug for Signature<S> {
     }
 }
 
-impl<S: Scheme> Clone for Signature<S> {
+impl<S: winternitz::Scheme> Clone for Signature<S> {
     fn clone(&self) -> Self {
         Self {
             typecode: self.typecode,
@@ -251,14 +249,14 @@ impl<S: Scheme> Clone for Signature<S> {
     }
 }
 
-impl<S: Scheme> Copy for Signature<S>
+impl<S: winternitz::Scheme> Copy for Signature<S>
 where
     Element<S>: Copy,
-    wots::Signature<S>: Copy,
+    winternitz::Signature<S>: Copy,
 {
 }
 
-impl<S: Scheme> AsRef<[u8]> for Signature<S>
+impl<S: winternitz::Scheme> AsRef<[u8]> for Signature<S>
 where
     Self: IntoBytes + Immutable,
 {
@@ -267,7 +265,7 @@ where
     }
 }
 
-impl<'a, S: Scheme> TryFrom<&'a [u8]> for Signature<S>
+impl<'a, S: winternitz::Scheme> TryFrom<&'a [u8]> for Signature<S>
 where
     Self: FromBytes,
 {
@@ -278,7 +276,7 @@ where
     }
 }
 
-impl<S: Scheme> SignatureEncoding for Signature<S>
+impl<S: winternitz::Scheme> SignatureEncoding for Signature<S>
 where
     Self: Copy + FromBytes + IntoBytes + Immutable + 'static,
 {
@@ -298,7 +296,7 @@ where
 /// Use a fresh secret seed and identifier for each key. Rebuilding a key
 /// from the same inputs would let you reuse a one-time key.
 #[derive(zeroize::ZeroizeOnDrop)]
-pub struct SigningKey<S: Scheme> {
+pub struct SigningKey<S: winternitz::Scheme> {
     /// The private key element.
     pub priavte_key: Element<S>,
     /// The verifying key derived from the private key and seed.
@@ -306,7 +304,7 @@ pub struct SigningKey<S: Scheme> {
     pub verifying_key: VerifyingKey<S>,
 }
 
-impl<S: Scheme> Debug for SigningKey<S> {
+impl<S: winternitz::Scheme> Debug for SigningKey<S> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("SigningKey")
             .field("verifying_key", &self.verifying_key)
@@ -314,7 +312,7 @@ impl<S: Scheme> Debug for SigningKey<S> {
     }
 }
 
-impl<S: Scheme> SigningKey<S> {
+impl<S: winternitz::Scheme> SigningKey<S> {
     /// Creates a key from a uniformly random secret seed and public identifier.
     pub fn new(priavte_key: Element<S>, public_seed: impl Into<Iv<S>>) -> Self {
         let public_seed = public_seed.into();
@@ -330,7 +328,15 @@ impl<S: Scheme> SigningKey<S> {
     }
 }
 
-impl<S: Scheme + MessageDigest + TypeCode> SigningKey<S> {
+impl<S: winternitz::Scheme> Generate for SigningKey<S> {
+    fn try_generate_from_rng<R: TryCryptoRng + ?Sized>(rng: &mut R) -> Result<Self, R::Error> {
+        let private_seed = Element::<S>::try_generate_from_rng(rng)?;
+        let identifier = Iv::<S>::try_generate_from_rng(rng)?;
+        Ok(Self::new(private_seed, identifier))
+    }
+}
+
+impl<S: winternitz::Scheme + TypeCode> SigningKey<S> {
     /// Consumes the key and signs a message with a fresh randomizer.
     ///
     /// The key is not consumed if the RNG fails.
@@ -348,7 +354,8 @@ impl<S: Scheme + MessageDigest + TypeCode> SigningKey<S> {
             return Err((error, self));
         }
         let scheme = S::inner_iv_init(S::Inner::new(), &self.verifying_key.seed);
-        let digest = scheme.message_digest(&[message], &randomizer, &self.verifying_key.root);
+        let digest =
+            message_digest::<S::Inner>(&self.verifying_key.seed, 0, &randomizer, &[message]);
         let signature = scheme.sign(&self.priavte_key, &digest);
         Ok(Signature {
             typecode: S::TYPECODE.into(),
@@ -358,13 +365,13 @@ impl<S: Scheme + MessageDigest + TypeCode> SigningKey<S> {
     }
 }
 
-impl<S: Scheme + MessageDigest + TypeCode> MultipartVerifier<Signature<S>> for VerifyingKey<S> {
+impl<S: winternitz::Scheme + TypeCode> MultipartVerifier<Signature<S>> for VerifyingKey<S> {
     fn multipart_verify(&self, msg: &[&[u8]], signature: &Signature<S>) -> Result<(), Error> {
         if signature.typecode.get() != S::TYPECODE {
             return Err(Error::new());
         }
         let scheme = S::inner_iv_init(S::Inner::new(), &self.seed);
-        let digest = scheme.message_digest(msg, &signature.randomizer, &self.root);
+        let digest = message_digest::<S::Inner>(&self.seed, 0, &signature.randomizer, msg);
         if scheme.verifying_key_from_signature(&digest, &signature.signature) != self.root {
             return Err(Error::new());
         }
@@ -372,7 +379,7 @@ impl<S: Scheme + MessageDigest + TypeCode> MultipartVerifier<Signature<S>> for V
     }
 }
 
-impl<S: Scheme + MessageDigest + TypeCode> Verifier<Signature<S>> for VerifyingKey<S> {
+impl<S: winternitz::Scheme + TypeCode> Verifier<Signature<S>> for VerifyingKey<S> {
     fn verify(&self, msg: &[u8], signature: &Signature<S>) -> Result<(), Error> {
         self.multipart_verify(&[msg], signature)
     }

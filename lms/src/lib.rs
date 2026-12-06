@@ -1,12 +1,9 @@
 #![no_std]
-
-//! Leighton-Micali signatures (LMS) as specified in RFC 8554 and RFC 9858.
-//!
-//! The [`ots`] module implement the LM-OTS one-time signature scheme.
-//! The [`lms`] module implements the LMS merkle tree signature scheme, which uses LM-OTS for its
-//! leaves.
-//! The [`hss`] module implements the HSS hierarchical signature system, which stacks layers of LMS
-//! schemes.
+#![doc = include_str!("../README.md")]
+#![doc(
+    html_logo_url = "https://raw.githubusercontent.com/RustCrypto/media/8f1a9894/logo.svg",
+    html_favicon_url = "https://raw.githubusercontent.com/RustCrypto/media/8f1a9894/logo.svg"
+)]
 
 #[cfg(test)]
 extern crate std;
@@ -25,7 +22,7 @@ type Shake256_256 = XofFixedWrapper<shake::Shake256, U32>;
 type Shake256_192 = XofFixedWrapper<shake::Shake256, U24>;
 
 #[cfg(test)]
-mod tests;
+mod test_support;
 
 /// Algorithms with a typecode assigned by RFC 8554 or RFC 9858.
 pub trait TypeCode {

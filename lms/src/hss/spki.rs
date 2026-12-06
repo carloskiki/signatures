@@ -56,3 +56,25 @@ where
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Hss, VerifyingKey};
+    use crate::lms::{LmsSha256M24H5, LmsShakeM32H5};
+    use hbss::spki::{DecodePublicKey, EncodePublicKey};
+
+    #[test]
+    fn public_key_round_trip() {
+        type Tree = Hss<(LmsSha256M24H5<4>, LmsShakeM32H5<2>)>;
+        let key = VerifyingKey::<Tree> {
+            seed: [0x11; 16].into(),
+            root: [0x22; 24].into(),
+        };
+
+        let der = key.to_public_key_der().unwrap();
+        assert_eq!(
+            VerifyingKey::<Tree>::from_public_key_der(der.as_bytes()).unwrap(),
+            key
+        );
+    }
+}
