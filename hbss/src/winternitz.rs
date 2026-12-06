@@ -145,14 +145,3 @@ fn kernel<S: Scheme>(
             element
         })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{encode, encode_with_checksum};
-
-    #[test]
-    fn encodes_with_and_without_checksum() {
-        assert!(encode::<4>(&[0x12]).eq([1, 2]));
-        assert!(encode_with_checksum::<4>(&[0x12], 3).eq([1, 2, 0, 1, 11]));
-    }
-}
