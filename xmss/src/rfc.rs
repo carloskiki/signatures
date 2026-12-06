@@ -22,18 +22,18 @@ use sha2::digest::{
     },
 };
 
-/// RFC 8391 implementation with digest `Hash`, per-tree height `H`, and hypertree depth `D`.
+/// RFC 8391 implementation with digest `Hash`, per-tree height `H`, and hypertree order `O`.
 ///
-/// Depth is zero for single-tree XMSS. An XMSS^MT scheme has `D + 1` layers.
+/// Order is zero for single-tree XMSS. An XMSS^MT scheme has `O + 1` layers.
 /// See the type aliases in this module for RFC 8391 parameter sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Rfc<Hash: OutputSizeUser, H, D> {
+pub struct Rfc<Hash: OutputSizeUser, H, O> {
     /// The full signature index, shared by all hypertree layers.
     pub index: u64,
     /// The current hypertree layer, numbered from zero.
     pub layer: u8,
     digest: Hash,
-    parameters: PhantomData<(H, D)>,
+    parameters: PhantomData<(H, O)>,
 }
 
 pub(crate) const fn prefix_len(output_len: usize) -> usize {
@@ -41,21 +41,21 @@ pub(crate) const fn prefix_len(output_len: usize) -> usize {
     if output_len == 24 { 4 } else { output_len }
 }
 
-impl<Hash: Digest, H, D> From<&Output<Hash>> for Rfc<Hash, H, D> {
+impl<Hash: Digest, H, O> From<&Output<Hash>> for Rfc<Hash, H, O> {
     fn from(seed: &Output<Hash>) -> Self {
         Self::inner_iv_init(Hash::new(), seed)
     }
 }
 
-impl<Hash: OutputSizeUser, H, D> InnerUser for Rfc<Hash, H, D> {
+impl<Hash: OutputSizeUser, H, O> InnerUser for Rfc<Hash, H, O> {
     type Inner = Hash;
 }
 
-impl<Hash: OutputSizeUser, H, D> IvSizeUser for Rfc<Hash, H, D> {
+impl<Hash: OutputSizeUser, H, O> IvSizeUser for Rfc<Hash, H, O> {
     type IvSize = Hash::OutputSize;
 }
 
-impl<Hash: Digest, H, D> InnerIvInit for Rfc<Hash, H, D> {
+impl<Hash: Digest, H, O> InnerIvInit for Rfc<Hash, H, O> {
     // RFC 8391, Section 5.1 (PRF initialization).
     fn inner_iv_init(mut digest: Hash, seed: &Iv<Self>) -> Self {
         let mut prefix = Output::<Hash>::default();
@@ -71,7 +71,7 @@ impl<Hash: Digest, H, D> InnerIvInit for Rfc<Hash, H, D> {
     }
 }
 
-impl<Hash: Digest + Clone, H: Unsigned, D> Rfc<Hash, H, D> {
+impl<Hash: Digest + Clone, H: Unsigned, O> Rfc<Hash, H, O> {
     // RFC 8391, Sections 2.5 and 5.1 (addressed PRF).
     fn prf(&self, kind: u8, high_index: u32, low_index: u32, bit_mask: u8) -> Output<Hash> {
         let index = self.index >> (usize::from(self.layer) * H::USIZE);
@@ -94,15 +94,15 @@ impl<Hash: Digest + Clone, H: Unsigned, D> Rfc<Hash, H, D> {
     }
 }
 
-impl<Hash: Digest + Clone, H, D> merkle::Scheme for Rfc<Hash, H, D>
+impl<Hash: Digest + Clone, H, O> merkle::Scheme for Rfc<Hash, H, O>
 where
     Hash::OutputSize: Mul<U2, Output: Add<U3, Output: ArraySize>>,
     Sum<Prod<Hash::OutputSize, U2>, U3>: Len<Output: ArraySize>,
     H: ArraySize + NonZero + IsLessOrEqual<U32, Output = True>,
-    D: ArraySize + Add<U1, Output: ArraySize + Mul<H, Output: IsLessOrEqual<U64, Output = True>>>,
+    O: ArraySize + Add<U1, Output: ArraySize + Mul<H, Output: IsLessOrEqual<U64, Output = True>>>,
 {
     type Height = H;
-    type Depth = D;
+    type Order = O;
 
     // RFC 8391, Section 2.5 (layer address).
     fn layer(&mut self, layer: u8) {
@@ -142,9 +142,9 @@ where
     }
 }
 
-impl<Hash: Digest + Clone, H: Unsigned, D> Rfc<Hash, H, D> {
+impl<Hash: Digest + Clone, H: Unsigned, O> Rfc<Hash, H, O> {
     // RFC 8391, Section 4.1.4, Algorithm 7 (RAND_HASH).
-    // Uses D-tree (kind 1) and hash tree (kind 2) addresses.
+    // Uses L-tree (kind 1) and hash tree (kind 2) addresses.
     fn rand_hash(
         &self,
         kind: u8,
@@ -179,7 +179,7 @@ impl<Hash: Digest + Clone, H: Unsigned, D> Rfc<Hash, H, D> {
     }
 }
 
-impl<Hash: Digest + Clone, H: Unsigned, D> winternitz::Scheme for Rfc<Hash, H, D>
+impl<Hash: Digest + Clone, H: Unsigned, O> winternitz::Scheme for Rfc<Hash, H, O>
 where
     Hash::OutputSize: Mul<U2, Output: Add<U3, Output: ArraySize>>,
     Sum<Prod<Hash::OutputSize, U2>, U3>: Len<Output: ArraySize>,
@@ -297,8 +297,8 @@ pub(crate) fn message_digest<D: Digest>(
     digest.finalize()
 }
 
-impl<Hash: OutputSizeUser, H, D: Unsigned> AssociatedOid for Rfc<Hash, H, D> {
-    const OID: ObjectIdentifier = if D::USIZE == 0 {
+impl<Hash: OutputSizeUser, H, O: Unsigned> AssociatedOid for Rfc<Hash, H, O> {
+    const OID: ObjectIdentifier = if O::USIZE == 0 {
         ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.6.34")
     } else {
         ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.6.35")
@@ -306,15 +306,15 @@ impl<Hash: OutputSizeUser, H, D: Unsigned> AssociatedOid for Rfc<Hash, H, D> {
 }
 
 // The equality bits select the fixed XMSS width or the rounded-up XMSSMT width.
-type XmssMtIndexSize<H, D> = Prod<Quot<Sum<Prod<H, Sum<D, U1>>, U7>, U8>, NotEq<D, U0>>;
+type XmssMtIndexSize<H, O> = Prod<Quot<Sum<Prod<H, Sum<O, U1>>, U7>, U8>, NotEq<O, U0>>;
 
-impl<Hash: OutputSizeUser, H, D> IndexSize for Rfc<Hash, H, D>
+impl<Hash: OutputSizeUser, H, O> IndexSize for Rfc<Hash, H, O>
 where
-    D: ArraySize + Add<U1> + IsEqual<U0> + IsNotEqual<U0>,
-    H: ArraySize + Mul<Sum<D, U1>, Output: Add<U7, Output: Div<U8, Output: Mul<NotEq<D, U0>>>>>,
-    U4: Mul<TypeEq<D, U0>, Output: Add<XmssMtIndexSize<H, D>, Output: ArraySize>>,
+    O: ArraySize + Add<U1> + IsEqual<U0> + IsNotEqual<U0>,
+    H: ArraySize + Mul<Sum<O, U1>, Output: Add<U7, Output: Div<U8, Output: Mul<NotEq<O, U0>>>>>,
+    U4: Mul<TypeEq<O, U0>, Output: Add<XmssMtIndexSize<H, O>, Output: ArraySize>>,
 {
-    type Size = Sum<Prod<U4, TypeEq<D, U0>>, XmssMtIndexSize<H, D>>;
+    type Size = Sum<Prod<U4, TypeEq<O, U0>>, XmssMtIndexSize<H, O>>;
 }
 
 /// RFC 8391 `XMSS-SHA2_10_256` parameter set.

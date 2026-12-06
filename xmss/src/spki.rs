@@ -22,7 +22,7 @@ use sha2::{
 #[cfg(feature = "alloc")]
 use hbss::spki::der::{self, Length, Writer};
 
-impl<Hash: OutputSizeUser, H, D: Unsigned> AssociatedAlgorithmIdentifier for Rfc<Hash, H, D> {
+impl<Hash: OutputSizeUser, H, O: Unsigned> AssociatedAlgorithmIdentifier for Rfc<Hash, H, O> {
     type Params = AnyRef<'static>;
 
     const ALGORITHM_IDENTIFIER: AlgorithmIdentifier<Self::Params> = AlgorithmIdentifier {
@@ -31,19 +31,19 @@ impl<Hash: OutputSizeUser, H, D: Unsigned> AssociatedAlgorithmIdentifier for Rfc
     };
 }
 
-impl<Hash: OutputSizeUser, H, D> AssociatedAlgorithmIdentifier for Nist<Hash, H, D>
+impl<Hash: OutputSizeUser, H, O> AssociatedAlgorithmIdentifier for Nist<Hash, H, O>
 where
-    Rfc<Hash, H, D>: AssociatedAlgorithmIdentifier,
+    Rfc<Hash, H, O>: AssociatedAlgorithmIdentifier,
 {
-    type Params = <Rfc<Hash, H, D> as AssociatedAlgorithmIdentifier>::Params;
+    type Params = <Rfc<Hash, H, O> as AssociatedAlgorithmIdentifier>::Params;
 
     const ALGORITHM_IDENTIFIER: AlgorithmIdentifier<Self::Params> =
-        Rfc::<Hash, H, D>::ALGORITHM_IDENTIFIER;
+        Rfc::<Hash, H, O>::ALGORITHM_IDENTIFIER;
 }
 
 // RFC 8391, Appendices B.1 and C.1 (parameter identifiers).
-const fn parameter_id(height: u64, depth: u64, xmss_base: u32, xmssmt_base: u32) -> u32 {
-    match (height, depth) {
+const fn parameter_id(height: u64, order: u64, xmss_base: u32, xmssmt_base: u32) -> u32 {
+    match (height, order) {
         (10, 0) => xmss_base + 1,
         (16, 0) => xmss_base + 2,
         (20, 0) => xmss_base + 3,
@@ -62,7 +62,7 @@ const fn parameter_id(height: u64, depth: u64, xmss_base: u32, xmssmt_base: u32)
 
 macro_rules! impl_spki {
     ($scheme:ident, $hash:ty, $xmss_base:expr, $xmssmt_base:expr) => {
-        impl<H: Unsigned, D: Unsigned> Spki for $scheme<$hash, H, D>
+        impl<H: Unsigned, O: Unsigned> Spki for $scheme<$hash, H, O>
         where
             Self: winternitz::Scheme<Inner = $hash, IvSize = <$hash as OutputSizeUser>::OutputSize>,
         {
@@ -78,7 +78,7 @@ macro_rules! impl_spki {
                 key: &crate::VerifyingKey<Self>,
                 writer: &mut impl Writer,
             ) -> der::Result<()> {
-                let identifier = const { parameter_id(H::U64, D::U64, $xmss_base, $xmssmt_base) };
+                let identifier = const { parameter_id(H::U64, O::U64, $xmss_base, $xmssmt_base) };
                 writer.write(&identifier.to_be_bytes())?;
                 writer.write(&key.root)?;
                 writer.write(&key.seed)
@@ -86,7 +86,7 @@ macro_rules! impl_spki {
 
             // RFC 8391, Sections 4.1.7 and 4.2.2 (public-key parsing).
             fn decode_key(key: BitStringRef<'_>) -> Option<crate::VerifyingKey<Self>> {
-                let expected = const { parameter_id(H::U64, D::U64, $xmss_base, $xmssmt_base) };
+                let expected = const { parameter_id(H::U64, O::U64, $xmss_base, $xmssmt_base) };
                 let bytes = key.as_bytes()?;
                 let (identifier, bytes) = bytes.split_at_checked(4)?;
                 if identifier != expected.to_be_bytes() {

@@ -108,7 +108,7 @@ where
     U1: Mul<H, Output: IsLessOrEqual<U64, Output = True>>,
 {
     type Height = H;
-    type Depth = U0;
+    type Order = U0;
 
     fn layer(&mut self, _: u8) {}
 

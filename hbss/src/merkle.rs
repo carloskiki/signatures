@@ -21,15 +21,15 @@ use crate::winternitz::{self, Element, Signature};
 pub trait Scheme: winternitz::Scheme {
     /// The height of each tree, from 1 to 32, so each leaf index fits in `u32`.
     type Height: ArraySize + NonZero + IsLessOrEqual<U32, Output = True>;
-    /// The number of layers above the bottom tree. A single tree has depth zero.
+    /// The number of layers above the bottom tree. A single tree has order zero.
     ///
-    /// The total height across all `Depth + 1` layers is at most 64.
-    type Depth: ArraySize
+    /// The total height across all `Order + 1` layers is at most 64.
+    type Order: ArraySize
         + Add<U1, Output: ArraySize + Mul<Self::Height, Output: IsLessOrEqual<U64, Output = True>>>;
 
     /// Set the current layer of the scheme.
     ///
-    /// The caller must ensure that `layer <= Self::Depth::U8` to avoid unspecified behavior.
+    /// The caller must ensure that `layer <= Self::Order::U8` to avoid unspecified behavior.
     fn layer(&mut self, layer: u8);
 
     /// For the current layer, set the leaf index of the scheme.
@@ -39,7 +39,7 @@ pub trait Scheme: winternitz::Scheme {
 
     /// Sets the full signature index across all layers.
     ///
-    /// The caller must ensure that `index < 2^(Self::Height * (Self::Depth + 1))`.
+    /// The caller must ensure that `index < 2^(Self::Height * (Self::Order + 1))`.
     fn index(&mut self, index: u64);
 
     /// Compute the parent of a node and its sibling at the given height and index, returning the
@@ -59,10 +59,10 @@ pub trait Scheme: winternitz::Scheme {
 /// Reconstructs the top root from a node and signatures for consecutive upper layers.
 ///
 /// Creates a scheme from `seed` and selects the full signature `index`, which must be less than
-/// `2^(S::Height * (S::Depth + 1))`. Fewer signatures start reconstruction above the bottom layer; an
+/// `2^(S::Height * (S::Order + 1))`. Fewer signatures start reconstruction above the bottom layer; an
 /// empty iterator returns `node` unchanged.
 ///
-/// The iterator must contain at most `S::Depth + 1` entries, each with at most `S::Height` path
+/// The iterator must contain at most `S::Order + 1` entries, each with at most `S::Height` path
 /// nodes, otherwise the behavior is unspecified.
 pub fn root_from_signature<'a, S: Scheme>(
     seed: &Iv<S>,
@@ -72,7 +72,7 @@ pub fn root_from_signature<'a, S: Scheme>(
 ) -> Element<S> {
     let mut scheme = S::inner_iv_init(S::Inner::new(), seed);
     scheme.index(index);
-    let layer_count = S::Depth::USIZE + 1;
+    let layer_count = S::Order::USIZE + 1;
     let base_layer = layer_count.saturating_sub(signatures.len());
     let mask = (1u64 << S::Height::USIZE) - 1;
     let mut node = node.clone();
@@ -543,7 +543,7 @@ mod tests {
         U1: Mul<H, Output: IsLessOrEqual<U64, Output = True>>,
     {
         type Height = H;
-        type Depth = U0;
+        type Order = U0;
 
         fn layer(&mut self, _: u8) {}
 

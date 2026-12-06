@@ -25,47 +25,47 @@ pub type Sha256_192 = TruncateWrapper<Sha256, U24>;
 
 /// XMSS with the seed-dependent WOTS+ key generation specified by SP 800-208.
 ///
-/// The per-tree height is `H` and the hypertree depth is `D`. A single tree has depth zero.
+/// The per-tree height is `H` and the hypertree order is `O`. A single tree has order zero.
 #[derive(Debug)]
-pub struct Nist<Hash: OutputSizeUser, H, D>(
+pub struct Nist<Hash: OutputSizeUser, H, O>(
     /// The RFC 8391 scheme state.
-    pub Rfc<Hash, H, D>,
+    pub Rfc<Hash, H, O>,
     Output<Hash>,
 );
 
-impl<Hash: Digest, H, D> From<&Output<Hash>> for Nist<Hash, H, D> {
+impl<Hash: Digest, H, O> From<&Output<Hash>> for Nist<Hash, H, O> {
     fn from(seed: &Output<Hash>) -> Self {
         Self::inner_iv_init(Hash::new(), seed)
     }
 }
 
-impl<Hash: OutputSizeUser, H, D> InnerUser for Nist<Hash, H, D> {
+impl<Hash: OutputSizeUser, H, O> InnerUser for Nist<Hash, H, O> {
     type Inner = Hash;
 }
 
-impl<Hash: OutputSizeUser, H, D> IvSizeUser for Nist<Hash, H, D> {
+impl<Hash: OutputSizeUser, H, O> IvSizeUser for Nist<Hash, H, O> {
     type IvSize = Hash::OutputSize;
 }
 
-impl<Hash: Digest, H, D> InnerIvInit for Nist<Hash, H, D> {
+impl<Hash: Digest, H, O> InnerIvInit for Nist<Hash, H, O> {
     fn inner_iv_init(digest: Hash, seed: &Iv<Self>) -> Self {
         Self(Rfc::inner_iv_init(digest, seed), seed.clone())
     }
 }
 
-impl<Hash: Digest + Clone, H: Unsigned, D> winternitz::Scheme for Nist<Hash, H, D>
+impl<Hash: Digest + Clone, H: Unsigned, O> winternitz::Scheme for Nist<Hash, H, O>
 where
-    Rfc<Hash, H, D>: winternitz::Scheme<Inner = Hash>,
+    Rfc<Hash, H, O>: winternitz::Scheme<Inner = Hash>,
 {
-    const W: u8 = <Rfc<Hash, H, D> as winternitz::Scheme>::W;
-    type SignatureLength = <Rfc<Hash, H, D> as winternitz::Scheme>::SignatureLength;
+    const W: u8 = <Rfc<Hash, H, O> as winternitz::Scheme>::W;
+    type SignatureLength = <Rfc<Hash, H, O> as winternitz::Scheme>::SignatureLength;
 
     fn chain(&self, chain_index: u16, hash_index: u8, element: &Element<Self>) -> Element<Self> {
         self.0.chain(chain_index, hash_index, element)
     }
 
     fn encode(message: &Element<Self>) -> impl Iterator<Item = u8> {
-        Rfc::<Hash, H, D>::encode(message)
+        Rfc::<Hash, H, O>::encode(message)
     }
 
     fn compress(&self, elements: impl IntoIterator<Item = Element<Self>>) -> Element<Self> {
@@ -97,12 +97,12 @@ where
     }
 }
 
-impl<Hash: Digest + Clone, H: Unsigned, D> merkle::Scheme for Nist<Hash, H, D>
+impl<Hash: Digest + Clone, H: Unsigned, O> merkle::Scheme for Nist<Hash, H, O>
 where
-    Rfc<Hash, H, D>: merkle::Scheme<Inner = Hash>,
+    Rfc<Hash, H, O>: merkle::Scheme<Inner = Hash>,
 {
-    type Height = <Rfc<Hash, H, D> as merkle::Scheme>::Height;
-    type Depth = <Rfc<Hash, H, D> as merkle::Scheme>::Depth;
+    type Height = <Rfc<Hash, H, O> as merkle::Scheme>::Height;
+    type Order = <Rfc<Hash, H, O> as merkle::Scheme>::Order;
 
     fn layer(&mut self, layer: u8) {
         self.0.layer(layer);
@@ -127,11 +127,11 @@ where
     }
 }
 
-impl<Hash: OutputSizeUser, H, D> IndexSize for Nist<Hash, H, D>
+impl<Hash: OutputSizeUser, H, O> IndexSize for Nist<Hash, H, O>
 where
-    Rfc<Hash, H, D>: IndexSize,
+    Rfc<Hash, H, O>: IndexSize,
 {
-    type Size = <Rfc<Hash, H, D> as IndexSize>::Size;
+    type Size = <Rfc<Hash, H, O> as IndexSize>::Size;
 }
 
 /// SP 800-208 `XMSS-SHA2_10_256` parameter set.

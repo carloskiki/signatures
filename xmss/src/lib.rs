@@ -44,14 +44,14 @@ use zerocopy::{ByteEq, ByteHash, FromBytes, Immutable, IntoBytes, KnownLayout, U
 
 macro_rules! impl_algorithm_name {
     ($scheme:ident, $hash:ty, $family:literal) => {
-        impl<H: Unsigned, D: Unsigned> AlgorithmName for $scheme<$hash, H, D> {
+        impl<H: Unsigned, O: Unsigned> AlgorithmName for $scheme<$hash, H, O> {
             // RFC 8391, Sections 5.3 and 5.4; SP 800-208, Section 5 (parameter-set names).
             fn write_alg_name(f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 let bits = <$hash as OutputSizeUser>::OutputSize::USIZE * 8;
-                if D::USIZE == 0 {
+                if O::USIZE == 0 {
                     write!(f, concat!("XMSS-", $family, "_{}_{}"), H::USIZE, bits)
                 } else {
-                    let layers = D::USIZE + 1;
+                    let layers = O::USIZE + 1;
                     write!(
                         f,
                         concat!("XMSSMT-", $family, "_{}/{}_{}"),
@@ -81,7 +81,7 @@ pub trait IndexSize {
     type Size: ArraySize;
 }
 
-type LayerCount<S> = Sum<<S as merkle::Scheme>::Depth, U1>;
+type LayerCount<S> = Sum<<S as merkle::Scheme>::Order, U1>;
 
 /// XMSS(^MT) signature.
 #[repr(C)]
@@ -216,7 +216,7 @@ pub struct SigningKey<S: merkle::Scheme<Height: CacheCompatible>> {
     /// The signatures for the upper layers of the tree, used for multi-tree signatures.
     #[allow(clippy::type_complexity)]
     #[zeroize(skip)]
-    upper_signatures: Array<(winternitz::Signature<S>, Array<Element<S>, S::Height>), S::Depth>,
+    upper_signatures: Array<(winternitz::Signature<S>, Array<Element<S>, S::Height>), S::Order>,
 }
 
 impl<S: merkle::Scheme<Height: CacheCompatible>> SigningKey<S> {
@@ -238,7 +238,7 @@ impl<S: merkle::Scheme<Height: CacheCompatible>> SigningKey<S> {
         scheme.layer(0);
         let leaf = Self::leaf_at(address, 0);
         let (storage, mut root) = TraversalCache::initialize(&mut scheme, &private_seed, leaf);
-        let mut upper_signatures = Array::<_, S::Depth>::default();
+        let mut upper_signatures = Array::<_, S::Order>::default();
         for (layer, signature) in upper_signatures.iter_mut().enumerate() {
             let layer = layer + 1;
             #[allow(clippy::cast_possible_truncation)]
