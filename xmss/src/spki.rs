@@ -22,7 +22,7 @@ use sha2::{
 #[cfg(feature = "alloc")]
 use hbss::spki::der::{self, Length, Writer};
 
-impl<D: OutputSizeUser, H, L: Unsigned> AssociatedAlgorithmIdentifier for Rfc<D, H, L> {
+impl<Hash: OutputSizeUser, H, D: Unsigned> AssociatedAlgorithmIdentifier for Rfc<Hash, H, D> {
     type Params = AnyRef<'static>;
 
     const ALGORITHM_IDENTIFIER: AlgorithmIdentifier<Self::Params> = AlgorithmIdentifier {
@@ -31,30 +31,30 @@ impl<D: OutputSizeUser, H, L: Unsigned> AssociatedAlgorithmIdentifier for Rfc<D,
     };
 }
 
-impl<Hash: OutputSizeUser, H, L> AssociatedAlgorithmIdentifier for Nist<Hash, H, L>
+impl<Hash: OutputSizeUser, H, D> AssociatedAlgorithmIdentifier for Nist<Hash, H, D>
 where
-    Rfc<Hash, H, L>: AssociatedAlgorithmIdentifier,
+    Rfc<Hash, H, D>: AssociatedAlgorithmIdentifier,
 {
-    type Params = <Rfc<Hash, H, L> as AssociatedAlgorithmIdentifier>::Params;
+    type Params = <Rfc<Hash, H, D> as AssociatedAlgorithmIdentifier>::Params;
 
     const ALGORITHM_IDENTIFIER: AlgorithmIdentifier<Self::Params> =
-        Rfc::<Hash, H, L>::ALGORITHM_IDENTIFIER;
+        Rfc::<Hash, H, D>::ALGORITHM_IDENTIFIER;
 }
 
 // RFC 8391, Appendices B.1 and C.1 (parameter identifiers).
-const fn parameter_id(height: u64, layers: u64, xmss_base: u32, xmssmt_base: u32) -> u32 {
-    match (height, layers) {
-        (10, 1) => xmss_base + 1,
-        (16, 1) => xmss_base + 2,
-        (20, 1) => xmss_base + 3,
-        (10, 2) => xmssmt_base + 1,
-        (5, 4) => xmssmt_base + 2,
-        (20, 2) => xmssmt_base + 3,
-        (10, 4) => xmssmt_base + 4,
-        (5, 8) => xmssmt_base + 5,
-        (20, 3) => xmssmt_base + 6,
-        (10, 6) => xmssmt_base + 7,
-        (5, 12) => xmssmt_base + 8,
+const fn parameter_id(height: u64, depth: u64, xmss_base: u32, xmssmt_base: u32) -> u32 {
+    match (height, depth) {
+        (10, 0) => xmss_base + 1,
+        (16, 0) => xmss_base + 2,
+        (20, 0) => xmss_base + 3,
+        (10, 1) => xmssmt_base + 1,
+        (5, 3) => xmssmt_base + 2,
+        (20, 1) => xmssmt_base + 3,
+        (10, 3) => xmssmt_base + 4,
+        (5, 7) => xmssmt_base + 5,
+        (20, 2) => xmssmt_base + 6,
+        (10, 5) => xmssmt_base + 7,
+        (5, 11) => xmssmt_base + 8,
         #[allow(clippy::panic)] // Only for compile-time errors.
         _ => panic!("unsupported XMSS parameter set for SPKI"),
     }
@@ -62,7 +62,7 @@ const fn parameter_id(height: u64, layers: u64, xmss_base: u32, xmssmt_base: u32
 
 macro_rules! impl_spki {
     ($scheme:ident, $hash:ty, $xmss_base:expr, $xmssmt_base:expr) => {
-        impl<H: Unsigned, L: Unsigned> Spki for $scheme<$hash, H, L>
+        impl<H: Unsigned, D: Unsigned> Spki for $scheme<$hash, H, D>
         where
             Self: winternitz::Scheme<Inner = $hash, IvSize = <$hash as OutputSizeUser>::OutputSize>,
         {
@@ -78,7 +78,7 @@ macro_rules! impl_spki {
                 key: &crate::VerifyingKey<Self>,
                 writer: &mut impl Writer,
             ) -> der::Result<()> {
-                let identifier = const { parameter_id(H::U64, L::U64, $xmss_base, $xmssmt_base) };
+                let identifier = const { parameter_id(H::U64, D::U64, $xmss_base, $xmssmt_base) };
                 writer.write(&identifier.to_be_bytes())?;
                 writer.write(&key.root)?;
                 writer.write(&key.seed)
@@ -86,7 +86,7 @@ macro_rules! impl_spki {
 
             // RFC 8391, Sections 4.1.7 and 4.2.2 (public-key parsing).
             fn decode_key(key: BitStringRef<'_>) -> Option<crate::VerifyingKey<Self>> {
-                let expected = const { parameter_id(H::U64, L::U64, $xmss_base, $xmssmt_base) };
+                let expected = const { parameter_id(H::U64, D::U64, $xmss_base, $xmssmt_base) };
                 let bytes = key.as_bytes()?;
                 let (identifier, bytes) = bytes.split_at_checked(4)?;
                 if identifier != expected.to_be_bytes() {

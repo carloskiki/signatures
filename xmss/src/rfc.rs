@@ -4,7 +4,7 @@
 use crate::IndexSize;
 use core::{
     marker::PhantomData,
-    ops::{Add, Div, Mul, Sub},
+    ops::{Add, Div, Mul},
 };
 use hbss::{
     merkle,
@@ -15,25 +15,25 @@ use sha2::digest::{
     array::{Array, ArraySize},
     common::{InnerIvInit, InnerUser, Iv, IvSizeUser},
     const_oid::{AssociatedOid, ObjectIdentifier},
-    consts::{U1, U2, U3, U4, U5, U6, U7, U8, U10, U12, U16, U20, U32, U64},
+    consts::{U0, U1, U2, U3, U4, U5, U7, U8, U10, U11, U16, U20, U32, U64},
     typenum::{
         Eq as TypeEq, IsEqual, IsLessOrEqual, IsNotEqual, Len, Length, NonZero, NotEq, Prod, Quot,
         Sum, True, Unsigned,
     },
 };
 
-/// RFC 8391 implementation with Merkle height `H` and `L` hypertree layers.
+/// RFC 8391 implementation with digest `Hash`, per-tree height `H`, and hypertree depth `D`.
 ///
-/// This is a generic implementation viable for any digest `D` and any hypertree parameters `H` and
-/// `L`. See the type aliases within this module for RFC 8391 compliant parameter sets.
+/// Depth is zero for single-tree XMSS. An XMSS^MT scheme has `D + 1` layers.
+/// See the type aliases in this module for RFC 8391 parameter sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Rfc<D: OutputSizeUser, H, L> {
+pub struct Rfc<Hash: OutputSizeUser, H, D> {
     /// The full signature index, shared by all hypertree layers.
     pub index: u64,
     /// The current hypertree layer, numbered from zero.
     pub layer: u8,
-    digest: D,
-    parameters: PhantomData<(H, L)>,
+    digest: Hash,
+    parameters: PhantomData<(H, D)>,
 }
 
 pub(crate) const fn prefix_len(output_len: usize) -> usize {
@@ -41,26 +41,26 @@ pub(crate) const fn prefix_len(output_len: usize) -> usize {
     if output_len == 24 { 4 } else { output_len }
 }
 
-impl<D: Digest, H, L> From<&Output<D>> for Rfc<D, H, L> {
-    fn from(seed: &Output<D>) -> Self {
-        Self::inner_iv_init(D::new(), seed)
+impl<Hash: Digest, H, D> From<&Output<Hash>> for Rfc<Hash, H, D> {
+    fn from(seed: &Output<Hash>) -> Self {
+        Self::inner_iv_init(Hash::new(), seed)
     }
 }
 
-impl<D: OutputSizeUser, H, L> InnerUser for Rfc<D, H, L> {
-    type Inner = D;
+impl<Hash: OutputSizeUser, H, D> InnerUser for Rfc<Hash, H, D> {
+    type Inner = Hash;
 }
 
-impl<D: OutputSizeUser, H, L> IvSizeUser for Rfc<D, H, L> {
-    type IvSize = D::OutputSize;
+impl<Hash: OutputSizeUser, H, D> IvSizeUser for Rfc<Hash, H, D> {
+    type IvSize = Hash::OutputSize;
 }
 
-impl<D: Digest, H, L> InnerIvInit for Rfc<D, H, L> {
+impl<Hash: Digest, H, D> InnerIvInit for Rfc<Hash, H, D> {
     // RFC 8391, Section 5.1 (PRF initialization).
-    fn inner_iv_init(mut digest: D, seed: &Iv<Self>) -> Self {
-        let mut prefix = Output::<D>::default();
-        prefix[D::OutputSize::USIZE - 1] = 3;
-        digest.update(&prefix[D::OutputSize::USIZE - prefix_len(D::OutputSize::USIZE)..]);
+    fn inner_iv_init(mut digest: Hash, seed: &Iv<Self>) -> Self {
+        let mut prefix = Output::<Hash>::default();
+        prefix[Hash::OutputSize::USIZE - 1] = 3;
+        digest.update(&prefix[Hash::OutputSize::USIZE - prefix_len(Hash::OutputSize::USIZE)..]);
         digest.update(seed);
         Self {
             index: 0,
@@ -71,9 +71,9 @@ impl<D: Digest, H, L> InnerIvInit for Rfc<D, H, L> {
     }
 }
 
-impl<D: Digest + Clone, H: Unsigned, L> Rfc<D, H, L> {
+impl<Hash: Digest + Clone, H: Unsigned, D> Rfc<Hash, H, D> {
     // RFC 8391, Sections 2.5 and 5.1 (addressed PRF).
-    fn prf(&self, kind: u8, high_index: u32, low_index: u32, bit_mask: u8) -> Output<D> {
+    fn prf(&self, kind: u8, high_index: u32, low_index: u32, bit_mask: u8) -> Output<Hash> {
         let index = self.index >> (usize::from(self.layer) * H::USIZE);
         let tree = index >> H::USIZE;
         // H::USIZE is guaranteed to be <= 32, so this cast is safe.
@@ -94,15 +94,15 @@ impl<D: Digest + Clone, H: Unsigned, L> Rfc<D, H, L> {
     }
 }
 
-impl<D: Digest + Clone, H, L> merkle::Scheme for Rfc<D, H, L>
+impl<Hash: Digest + Clone, H, D> merkle::Scheme for Rfc<Hash, H, D>
 where
-    D::OutputSize: Mul<U2, Output: Add<U3, Output: ArraySize>>,
-    Sum<Prod<D::OutputSize, U2>, U3>: Len<Output: ArraySize>,
+    Hash::OutputSize: Mul<U2, Output: Add<U3, Output: ArraySize>>,
+    Sum<Prod<Hash::OutputSize, U2>, U3>: Len<Output: ArraySize>,
     H: ArraySize + NonZero + IsLessOrEqual<U32, Output = True>,
-    L: ArraySize + Sub<U1, Output: ArraySize> + Mul<H, Output: IsLessOrEqual<U64, Output = True>>,
+    D: ArraySize + Add<U1, Output: ArraySize + Mul<H, Output: IsLessOrEqual<U64, Output = True>>>,
 {
     type Height = H;
-    type Layers = L;
+    type Depth = D;
 
     // RFC 8391, Section 2.5 (layer address).
     fn layer(&mut self, layer: u8) {
@@ -142,26 +142,26 @@ where
     }
 }
 
-impl<D: Digest + Clone, H: Unsigned, L> Rfc<D, H, L> {
+impl<Hash: Digest + Clone, H: Unsigned, D> Rfc<Hash, H, D> {
     // RFC 8391, Section 4.1.4, Algorithm 7 (RAND_HASH).
-    // Uses L-tree (kind 1) and hash tree (kind 2) addresses.
+    // Uses D-tree (kind 1) and hash tree (kind 2) addresses.
     fn rand_hash(
         &self,
         kind: u8,
         height: u32,
         index: u32,
-        left: &Output<D>,
-        right: &Output<D>,
-    ) -> Output<D> {
+        left: &Output<Hash>,
+        right: &Output<Hash>,
+    ) -> Output<Hash> {
         let key = self.prf(kind, height, index, 0);
         let bm_0 = self.prf(kind, height, index, 1);
         let bm_1 = self.prf(kind, height, index, 2);
 
-        let mut h = D::new();
+        let mut h = Hash::new();
         let mut index = 0;
-        let mut prefix = Output::<D>::default();
-        prefix[D::OutputSize::USIZE - 1] = 1;
-        h.update(&prefix[D::OutputSize::USIZE - prefix_len(D::OutputSize::USIZE)..]);
+        let mut prefix = Output::<Hash>::default();
+        prefix[Hash::OutputSize::USIZE - 1] = 1;
+        h.update(&prefix[Hash::OutputSize::USIZE - prefix_len(Hash::OutputSize::USIZE)..]);
 
         h.update(&key);
         h.update(bm_0.map(|x| {
@@ -179,13 +179,13 @@ impl<D: Digest + Clone, H: Unsigned, L> Rfc<D, H, L> {
     }
 }
 
-impl<D: Digest + Clone, H: Unsigned, L> winternitz::Scheme for Rfc<D, H, L>
+impl<Hash: Digest + Clone, H: Unsigned, D> winternitz::Scheme for Rfc<Hash, H, D>
 where
-    D::OutputSize: Mul<U2, Output: Add<U3, Output: ArraySize>>,
-    Sum<Prod<D::OutputSize, U2>, U3>: Len<Output: ArraySize>,
+    Hash::OutputSize: Mul<U2, Output: Add<U3, Output: ArraySize>>,
+    Sum<Prod<Hash::OutputSize, U2>, U3>: Len<Output: ArraySize>,
 {
     const W: u8 = 4;
-    type SignatureLength = Sum<Prod<D::OutputSize, U2>, U3>;
+    type SignatureLength = Sum<Prod<Hash::OutputSize, U2>, U3>;
 
     // RFC 8391, Section 3.1.2, Algorithm 2 (single chain step).
     fn chain(&self, chain_index: u16, hash_index: u8, element: &Element<Self>) -> Element<Self> {
@@ -195,9 +195,9 @@ where
         let bm = self.prf(0, chain_index, hash_index, 1);
         let mut index = 0;
 
-        let mut digest = D::new();
-        let prefix = Output::<D>::default();
-        digest.update(&prefix[D::OutputSize::USIZE - prefix_len(D::OutputSize::USIZE)..]);
+        let mut digest = Hash::new();
+        let prefix = Output::<Hash>::default();
+        digest.update(&prefix[Hash::OutputSize::USIZE - prefix_len(Hash::OutputSize::USIZE)..]);
 
         digest.update(&key);
         digest.update(bm.map(|x| {
@@ -257,10 +257,10 @@ where
     // RFC 8391, Section 3.1.7 (WOTS+ secret-element generation).
     fn generate(&self, key: &Element<Self>) -> impl Iterator<Item = Element<Self>> {
         (0..Self::SignatureLength::U32).map(move |i| {
-            let mut digest = D::new();
+            let mut digest = Hash::new();
             digest.update(&{
-                let mut prefix = Output::<D>::default();
-                prefix[D::OutputSize::USIZE - 1] = 3;
+                let mut prefix = Output::<Hash>::default();
+                prefix[Hash::OutputSize::USIZE - 1] = 3;
                 prefix
             });
             digest.update(key);
@@ -297,8 +297,8 @@ pub(crate) fn message_digest<D: Digest>(
     digest.finalize()
 }
 
-impl<D: OutputSizeUser, H, L: Unsigned> AssociatedOid for Rfc<D, H, L> {
-    const OID: ObjectIdentifier = if L::USIZE == 1 {
+impl<Hash: OutputSizeUser, H, D: Unsigned> AssociatedOid for Rfc<Hash, H, D> {
+    const OID: ObjectIdentifier = if D::USIZE == 0 {
         ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.6.34")
     } else {
         ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.6.35")
@@ -306,148 +306,148 @@ impl<D: OutputSizeUser, H, L: Unsigned> AssociatedOid for Rfc<D, H, L> {
 }
 
 // The equality bits select the fixed XMSS width or the rounded-up XMSSMT width.
-type XmssMtIndexSize<H, L> = Prod<Quot<Sum<Prod<H, L>, U7>, U8>, NotEq<L, U1>>;
+type XmssMtIndexSize<H, D> = Prod<Quot<Sum<Prod<H, Sum<D, U1>>, U7>, U8>, NotEq<D, U0>>;
 
-impl<D: OutputSizeUser, H, L> IndexSize for Rfc<D, H, L>
+impl<Hash: OutputSizeUser, H, D> IndexSize for Rfc<Hash, H, D>
 where
-    L: ArraySize + IsEqual<U1> + IsNotEqual<U1>,
-    H: ArraySize + Mul<L, Output: Add<U7, Output: Div<U8, Output: Mul<NotEq<L, U1>>>>>,
-    U4: Mul<TypeEq<L, U1>, Output: Add<XmssMtIndexSize<H, L>, Output: ArraySize>>,
+    D: ArraySize + Add<U1> + IsEqual<U0> + IsNotEqual<U0>,
+    H: ArraySize + Mul<Sum<D, U1>, Output: Add<U7, Output: Div<U8, Output: Mul<NotEq<D, U0>>>>>,
+    U4: Mul<TypeEq<D, U0>, Output: Add<XmssMtIndexSize<H, D>, Output: ArraySize>>,
 {
-    type Size = Sum<Prod<U4, TypeEq<L, U1>>, XmssMtIndexSize<H, L>>;
+    type Size = Sum<Prod<U4, TypeEq<D, U0>>, XmssMtIndexSize<H, D>>;
 }
 
 /// RFC 8391 `XMSS-SHA2_10_256` parameter set.
-pub type XmssSha2_10_256 = Rfc<sha2::Sha256, U10, U1>;
+pub type XmssSha2_10_256 = Rfc<sha2::Sha256, U10, U0>;
 
 /// RFC 8391 `XMSS-SHA2_16_256` parameter set.
-pub type XmssSha2_16_256 = Rfc<sha2::Sha256, U16, U1>;
+pub type XmssSha2_16_256 = Rfc<sha2::Sha256, U16, U0>;
 
 /// RFC 8391 `XMSS-SHA2_20_256` parameter set.
-pub type XmssSha2_20_256 = Rfc<sha2::Sha256, U20, U1>;
+pub type XmssSha2_20_256 = Rfc<sha2::Sha256, U20, U0>;
 
 /// RFC 8391 `XMSS-SHA2_10_512` parameter set.
-pub type XmssSha2_10_512 = Rfc<sha2::Sha512, U10, U1>;
+pub type XmssSha2_10_512 = Rfc<sha2::Sha512, U10, U0>;
 
 /// RFC 8391 `XMSS-SHA2_16_512` parameter set.
-pub type XmssSha2_16_512 = Rfc<sha2::Sha512, U16, U1>;
+pub type XmssSha2_16_512 = Rfc<sha2::Sha512, U16, U0>;
 
 /// RFC 8391 `XMSS-SHA2_20_512` parameter set.
-pub type XmssSha2_20_512 = Rfc<sha2::Sha512, U20, U1>;
+pub type XmssSha2_20_512 = Rfc<sha2::Sha512, U20, U0>;
 
 /// RFC 8391 `XMSS-SHAKE_10_256` parameter set.
-pub type XmssShake_10_256 = Rfc<XofFixedWrapper<shake::Shake128, U32>, U10, U1>;
+pub type XmssShake_10_256 = Rfc<XofFixedWrapper<shake::Shake128, U32>, U10, U0>;
 
 /// RFC 8391 `XMSS-SHAKE_16_256` parameter set.
-pub type XmssShake_16_256 = Rfc<XofFixedWrapper<shake::Shake128, U32>, U16, U1>;
+pub type XmssShake_16_256 = Rfc<XofFixedWrapper<shake::Shake128, U32>, U16, U0>;
 
 /// RFC 8391 `XMSS-SHAKE_20_256` parameter set.
-pub type XmssShake_20_256 = Rfc<XofFixedWrapper<shake::Shake128, U32>, U20, U1>;
+pub type XmssShake_20_256 = Rfc<XofFixedWrapper<shake::Shake128, U32>, U20, U0>;
 
 /// RFC 8391 `XMSS-SHAKE_10_512` parameter set.
-pub type XmssShake_10_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U10, U1>;
+pub type XmssShake_10_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U10, U0>;
 
 /// RFC 8391 `XMSS-SHAKE_16_512` parameter set.
-pub type XmssShake_16_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U16, U1>;
+pub type XmssShake_16_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U16, U0>;
 
 /// RFC 8391 `XMSS-SHAKE_20_512` parameter set.
-pub type XmssShake_20_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U20, U1>;
+pub type XmssShake_20_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U20, U0>;
 
 /// RFC 8391 `XMSSMT-SHA2_20/2_256` parameter set.
-pub type XmssMtSha2_20_2_256 = Rfc<sha2::Sha256, U10, U2>;
+pub type XmssMtSha2_20_2_256 = Rfc<sha2::Sha256, U10, U1>;
 
 /// RFC 8391 `XMSSMT-SHA2_20/4_256` parameter set.
-pub type XmssMtSha2_20_4_256 = Rfc<sha2::Sha256, U5, U4>;
+pub type XmssMtSha2_20_4_256 = Rfc<sha2::Sha256, U5, U3>;
 
 /// RFC 8391 `XMSSMT-SHA2_40/2_256` parameter set.
-pub type XmssMtSha2_40_2_256 = Rfc<sha2::Sha256, U20, U2>;
+pub type XmssMtSha2_40_2_256 = Rfc<sha2::Sha256, U20, U1>;
 
 /// RFC 8391 `XMSSMT-SHA2_40/4_256` parameter set.
-pub type XmssMtSha2_40_4_256 = Rfc<sha2::Sha256, U10, U4>;
+pub type XmssMtSha2_40_4_256 = Rfc<sha2::Sha256, U10, U3>;
 
 /// RFC 8391 `XMSSMT-SHA2_40/8_256` parameter set.
-pub type XmssMtSha2_40_8_256 = Rfc<sha2::Sha256, U5, U8>;
+pub type XmssMtSha2_40_8_256 = Rfc<sha2::Sha256, U5, U7>;
 
 /// RFC 8391 `XMSSMT-SHA2_60/3_256` parameter set.
-pub type XmssMtSha2_60_3_256 = Rfc<sha2::Sha256, U20, U3>;
+pub type XmssMtSha2_60_3_256 = Rfc<sha2::Sha256, U20, U2>;
 
 /// RFC 8391 `XMSSMT-SHA2_60/6_256` parameter set.
-pub type XmssMtSha2_60_6_256 = Rfc<sha2::Sha256, U10, U6>;
+pub type XmssMtSha2_60_6_256 = Rfc<sha2::Sha256, U10, U5>;
 
 /// RFC 8391 `XMSSMT-SHA2_60/12_256` parameter set.
-pub type XmssMtSha2_60_12_256 = Rfc<sha2::Sha256, U5, U12>;
+pub type XmssMtSha2_60_12_256 = Rfc<sha2::Sha256, U5, U11>;
 
 /// RFC 8391 `XMSSMT-SHA2_20/2_512` parameter set.
-pub type XmssMtSha2_20_2_512 = Rfc<sha2::Sha512, U10, U2>;
+pub type XmssMtSha2_20_2_512 = Rfc<sha2::Sha512, U10, U1>;
 
 /// RFC 8391 `XMSSMT-SHA2_20/4_512` parameter set.
-pub type XmssMtSha2_20_4_512 = Rfc<sha2::Sha512, U5, U4>;
+pub type XmssMtSha2_20_4_512 = Rfc<sha2::Sha512, U5, U3>;
 
 /// RFC 8391 `XMSSMT-SHA2_40/2_512` parameter set.
-pub type XmssMtSha2_40_2_512 = Rfc<sha2::Sha512, U20, U2>;
+pub type XmssMtSha2_40_2_512 = Rfc<sha2::Sha512, U20, U1>;
 
 /// RFC 8391 `XMSSMT-SHA2_40/4_512` parameter set.
-pub type XmssMtSha2_40_4_512 = Rfc<sha2::Sha512, U10, U4>;
+pub type XmssMtSha2_40_4_512 = Rfc<sha2::Sha512, U10, U3>;
 
 /// RFC 8391 `XMSSMT-SHA2_40/8_512` parameter set.
-pub type XmssMtSha2_40_8_512 = Rfc<sha2::Sha512, U5, U8>;
+pub type XmssMtSha2_40_8_512 = Rfc<sha2::Sha512, U5, U7>;
 
 /// RFC 8391 `XMSSMT-SHA2_60/3_512` parameter set.
-pub type XmssMtSha2_60_3_512 = Rfc<sha2::Sha512, U20, U3>;
+pub type XmssMtSha2_60_3_512 = Rfc<sha2::Sha512, U20, U2>;
 
 /// RFC 8391 `XMSSMT-SHA2_60/6_512` parameter set.
-pub type XmssMtSha2_60_6_512 = Rfc<sha2::Sha512, U10, U6>;
+pub type XmssMtSha2_60_6_512 = Rfc<sha2::Sha512, U10, U5>;
 
 /// RFC 8391 `XMSSMT-SHA2_60/12_512` parameter set.
-pub type XmssMtSha2_60_12_512 = Rfc<sha2::Sha512, U5, U12>;
+pub type XmssMtSha2_60_12_512 = Rfc<sha2::Sha512, U5, U11>;
 
 /// RFC 8391 `XMSSMT-SHAKE_20/2_256` parameter set.
-pub type XmssMtShake_20_2_256 = Rfc<XofFixedWrapper<shake::Shake128, U32>, U10, U2>;
+pub type XmssMtShake_20_2_256 = Rfc<XofFixedWrapper<shake::Shake128, U32>, U10, U1>;
 
 /// RFC 8391 `XMSSMT-SHAKE_20/4_256` parameter set.
-pub type XmssMtShake_20_4_256 = Rfc<XofFixedWrapper<shake::Shake128, U32>, U5, U4>;
+pub type XmssMtShake_20_4_256 = Rfc<XofFixedWrapper<shake::Shake128, U32>, U5, U3>;
 
 /// RFC 8391 `XMSSMT-SHAKE_40/2_256` parameter set.
-pub type XmssMtShake_40_2_256 = Rfc<XofFixedWrapper<shake::Shake128, U32>, U20, U2>;
+pub type XmssMtShake_40_2_256 = Rfc<XofFixedWrapper<shake::Shake128, U32>, U20, U1>;
 
 /// RFC 8391 `XMSSMT-SHAKE_40/4_256` parameter set.
-pub type XmssMtShake_40_4_256 = Rfc<XofFixedWrapper<shake::Shake128, U32>, U10, U4>;
+pub type XmssMtShake_40_4_256 = Rfc<XofFixedWrapper<shake::Shake128, U32>, U10, U3>;
 
 /// RFC 8391 `XMSSMT-SHAKE_40/8_256` parameter set.
-pub type XmssMtShake_40_8_256 = Rfc<XofFixedWrapper<shake::Shake128, U32>, U5, U8>;
+pub type XmssMtShake_40_8_256 = Rfc<XofFixedWrapper<shake::Shake128, U32>, U5, U7>;
 
 /// RFC 8391 `XMSSMT-SHAKE_60/3_256` parameter set.
-pub type XmssMtShake_60_3_256 = Rfc<XofFixedWrapper<shake::Shake128, U32>, U20, U3>;
+pub type XmssMtShake_60_3_256 = Rfc<XofFixedWrapper<shake::Shake128, U32>, U20, U2>;
 
 /// RFC 8391 `XMSSMT-SHAKE_60/6_256` parameter set.
-pub type XmssMtShake_60_6_256 = Rfc<XofFixedWrapper<shake::Shake128, U32>, U10, U6>;
+pub type XmssMtShake_60_6_256 = Rfc<XofFixedWrapper<shake::Shake128, U32>, U10, U5>;
 
 /// RFC 8391 `XMSSMT-SHAKE_60/12_256` parameter set.
-pub type XmssMtShake_60_12_256 = Rfc<XofFixedWrapper<shake::Shake128, U32>, U5, U12>;
+pub type XmssMtShake_60_12_256 = Rfc<XofFixedWrapper<shake::Shake128, U32>, U5, U11>;
 
 /// RFC 8391 `XMSSMT-SHAKE_20/2_512` parameter set.
-pub type XmssMtShake_20_2_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U10, U2>;
+pub type XmssMtShake_20_2_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U10, U1>;
 
 /// RFC 8391 `XMSSMT-SHAKE_20/4_512` parameter set.
-pub type XmssMtShake_20_4_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U5, U4>;
+pub type XmssMtShake_20_4_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U5, U3>;
 
 /// RFC 8391 `XMSSMT-SHAKE_40/2_512` parameter set.
-pub type XmssMtShake_40_2_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U20, U2>;
+pub type XmssMtShake_40_2_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U20, U1>;
 
 /// RFC 8391 `XMSSMT-SHAKE_40/4_512` parameter set.
-pub type XmssMtShake_40_4_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U10, U4>;
+pub type XmssMtShake_40_4_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U10, U3>;
 
 /// RFC 8391 `XMSSMT-SHAKE_40/8_512` parameter set.
-pub type XmssMtShake_40_8_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U5, U8>;
+pub type XmssMtShake_40_8_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U5, U7>;
 
 /// RFC 8391 `XMSSMT-SHAKE_60/3_512` parameter set.
-pub type XmssMtShake_60_3_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U20, U3>;
+pub type XmssMtShake_60_3_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U20, U2>;
 
 /// RFC 8391 `XMSSMT-SHAKE_60/6_512` parameter set.
-pub type XmssMtShake_60_6_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U10, U6>;
+pub type XmssMtShake_60_6_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U10, U5>;
 
 /// RFC 8391 `XMSSMT-SHAKE_60/12_512` parameter set.
-pub type XmssMtShake_60_12_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U5, U12>;
+pub type XmssMtShake_60_12_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U5, U11>;
 
 #[cfg(test)]
 mod tests {

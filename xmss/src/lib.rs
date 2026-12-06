@@ -28,7 +28,7 @@ use sha2::digest::{
     Digest, OutputSizeUser, XofFixedWrapper,
     array::{
         Array, ArraySize,
-        typenum::{Diff, U1, Unsigned},
+        typenum::{Sum, U1, Unsigned},
     },
     common::{AlgorithmName, Iv},
     consts::{U24, U32, U64},
@@ -44,18 +44,19 @@ use zerocopy::{ByteEq, ByteHash, FromBytes, Immutable, IntoBytes, KnownLayout, U
 
 macro_rules! impl_algorithm_name {
     ($scheme:ident, $hash:ty, $family:literal) => {
-        impl<H: Unsigned, L: Unsigned> AlgorithmName for $scheme<$hash, H, L> {
+        impl<H: Unsigned, D: Unsigned> AlgorithmName for $scheme<$hash, H, D> {
             // RFC 8391, Sections 5.3 and 5.4; SP 800-208, Section 5 (parameter-set names).
             fn write_alg_name(f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 let bits = <$hash as OutputSizeUser>::OutputSize::USIZE * 8;
-                if L::USIZE == 1 {
+                if D::USIZE == 0 {
                     write!(f, concat!("XMSS-", $family, "_{}_{}"), H::USIZE, bits)
                 } else {
+                    let layers = D::USIZE + 1;
                     write!(
                         f,
                         concat!("XMSSMT-", $family, "_{}/{}_{}"),
-                        H::USIZE * L::USIZE,
-                        L::USIZE,
+                        H::USIZE * layers,
+                        layers,
                         bits,
                     )
                 }
@@ -80,6 +81,8 @@ pub trait IndexSize {
     type Size: ArraySize;
 }
 
+type LayerCount<S> = Sum<<S as merkle::Scheme>::Depth, U1>;
+
 /// XMSS(^MT) signature.
 #[repr(C)]
 #[derive(FromBytes, Immutable, KnownLayout, Unaligned, IntoBytes, ByteEq, ByteHash)]
@@ -92,15 +95,15 @@ pub struct Signature<S: merkle::Scheme + IndexSize> {
     ///
     /// The first signs the message, with others signing the root of higher trees for multi-tree
     /// signatures.
-    pub signature: Array<winternitz::Signature<S>, S::Layers>,
+    pub signature: Array<winternitz::Signature<S>, LayerCount<S>>,
     /// The authentication path for each one-time-signature.
-    pub authentication_path: Array<Array<Element<S>, S::Height>, S::Layers>,
+    pub authentication_path: Array<Array<Element<S>, S::Height>, LayerCount<S>>,
 }
 
 impl<S: merkle::Scheme + IndexSize> Signature<S> {
     /// Returns the index of the key that produced this signature.
     pub fn index(&self) -> u64 {
-        // The index cannot be more than 64 bits because merkle::Scheme ensures Height * Layers <= 64.
+        // The scheme bounds the total height to 64, so the index fits in a u64.
         let mut index_bytes = [0; 8];
         let start = index_bytes.len() - self.index.len();
         index_bytes[start..].copy_from_slice(&self.index);
@@ -123,8 +126,8 @@ impl<S: merkle::Scheme + IndexSize> Copy for Signature<S>
 where
     Array<u8, S::Size>: Copy,
     Element<S>: Copy,
-    Array<winternitz::Signature<S>, S::Layers>: Copy,
-    Array<Array<Element<S>, S::Height>, S::Layers>: Copy,
+    Array<winternitz::Signature<S>, LayerCount<S>>: Copy,
+    Array<Array<Element<S>, S::Height>, LayerCount<S>>: Copy,
 {
 }
 
@@ -213,8 +216,7 @@ pub struct SigningKey<S: merkle::Scheme<Height: CacheCompatible>> {
     /// The signatures for the upper layers of the tree, used for multi-tree signatures.
     #[allow(clippy::type_complexity)]
     #[zeroize(skip)]
-    upper_signatures:
-        Array<(winternitz::Signature<S>, Array<Element<S>, S::Height>), Diff<S::Layers, U1>>,
+    upper_signatures: Array<(winternitz::Signature<S>, Array<Element<S>, S::Height>), S::Depth>,
 }
 
 impl<S: merkle::Scheme<Height: CacheCompatible>> SigningKey<S> {
@@ -228,7 +230,7 @@ impl<S: merkle::Scheme<Height: CacheCompatible>> SigningKey<S> {
         seed: Iv<S>,
         initial_index: u64,
     ) -> Self {
-        let height = S::Height::U64 * S::Layers::U64;
+        let height = S::Height::U64 * LayerCount::<S>::U64;
         let index = (u128::from(initial_index) < (1u128 << height)).then_some(initial_index);
         let address = index.unwrap_or_default();
         let mut scheme = S::inner_iv_init(S::Inner::new(), &seed);
@@ -236,7 +238,7 @@ impl<S: merkle::Scheme<Height: CacheCompatible>> SigningKey<S> {
         scheme.layer(0);
         let leaf = Self::leaf_at(address, 0);
         let (storage, mut root) = TraversalCache::initialize(&mut scheme, &private_seed, leaf);
-        let mut upper_signatures = Array::<_, Diff<S::Layers, U1>>::default();
+        let mut upper_signatures = Array::<_, S::Depth>::default();
         for (layer, signature) in upper_signatures.iter_mut().enumerate() {
             let layer = layer + 1;
             #[allow(clippy::cast_possible_truncation)]
@@ -374,7 +376,7 @@ impl<S: merkle::Scheme<Height: CacheCompatible> + IndexSize> SigningKey<S> {
         index: u64,
         randomizer: Element<S>,
     ) -> Result<Signature<S>, Error> {
-        let height = S::Height::U64 * S::Layers::U64;
+        let height = S::Height::U64 * LayerCount::<S>::U64;
         self.index = index
             .checked_add(1)
             .filter(|next| u128::from(*next) < (1u128 << height));
@@ -483,7 +485,7 @@ impl<S: merkle::Scheme<Height: CacheCompatible> + IndexSize> MultipartVerifier<S
 {
     fn multipart_verify(&self, msg: &[&[u8]], signature: &Signature<S>) -> Result<(), Error> {
         let index = signature.index();
-        let height = S::Height::U64 * S::Layers::U64;
+        let height = S::Height::U64 * LayerCount::<S>::U64;
         if u128::from(index) >= (1u128 << height) {
             return Err(Error::new());
         }
@@ -514,7 +516,7 @@ mod tests {
     use crate::nist::Sha256_192;
     use sha2::{
         Sha256,
-        digest::consts::{U2, U5},
+        digest::consts::{U0, U2, U5},
     };
 
     fn signing_key<S: merkle::Scheme<Height: CacheCompatible>>(
@@ -531,7 +533,7 @@ mod tests {
 
     fn exhaustion<S: merkle::Scheme<Height: CacheCompatible> + IndexSize>() {
         let mut key = signing_key::<S>(0);
-        let capacity = 1u64 << (S::Height::U32 * S::Layers::U32);
+        let capacity = 1u64 << (S::Height::U32 * LayerCount::<S>::U32);
         let message = b"test message";
         for index in 0..capacity {
             let signature = key.try_sign(message).expect("sign with remaining leaf");
@@ -586,21 +588,21 @@ mod tests {
 
     #[test]
     fn rfc_xmss_exhaustion() {
-        exhaustion::<Rfc<Sha256, U5, U1>>();
+        exhaustion::<Rfc<Sha256, U5, U0>>();
     }
 
     #[test]
     fn rfc_xmssmt_exhaustion() {
-        exhaustion::<Rfc<Sha256, U2, U2>>();
+        exhaustion::<Rfc<Sha256, U2, U1>>();
     }
 
     #[test]
     fn nist_xmss_exhaustion() {
-        exhaustion::<Nist<Sha256_192, U5, U1>>();
+        exhaustion::<Nist<Sha256_192, U5, U0>>();
     }
 
     #[test]
     fn nist_xmssmt_exhaustion() {
-        exhaustion::<Nist<Sha256_192, U2, U2>>();
+        exhaustion::<Nist<Sha256_192, U2, U1>>();
     }
 }

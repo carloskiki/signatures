@@ -15,7 +15,7 @@ use sha2::{
     digest::{
         Digest, Output, OutputSizeUser, XofFixedWrapper,
         common::{InnerIvInit, InnerUser, Iv, IvSizeUser},
-        consts::{U1, U2, U3, U4, U5, U6, U8, U10, U12, U16, U20, U24, U32},
+        consts::{U0, U1, U2, U3, U5, U7, U10, U11, U16, U20, U24, U32},
         typenum::Unsigned,
     },
 };
@@ -24,46 +24,48 @@ use sha2::{
 pub type Sha256_192 = TruncateWrapper<Sha256, U24>;
 
 /// XMSS with the seed-dependent WOTS+ key generation specified by SP 800-208.
+///
+/// The per-tree height is `H` and the hypertree depth is `D`. A single tree has depth zero.
 #[derive(Debug)]
-pub struct Nist<Hash: OutputSizeUser, H, L>(
+pub struct Nist<Hash: OutputSizeUser, H, D>(
     /// The RFC 8391 scheme state.
-    pub Rfc<Hash, H, L>,
+    pub Rfc<Hash, H, D>,
     Output<Hash>,
 );
 
-impl<Hash: Digest, H, L> From<&Output<Hash>> for Nist<Hash, H, L> {
+impl<Hash: Digest, H, D> From<&Output<Hash>> for Nist<Hash, H, D> {
     fn from(seed: &Output<Hash>) -> Self {
         Self::inner_iv_init(Hash::new(), seed)
     }
 }
 
-impl<Hash: OutputSizeUser, H, L> InnerUser for Nist<Hash, H, L> {
+impl<Hash: OutputSizeUser, H, D> InnerUser for Nist<Hash, H, D> {
     type Inner = Hash;
 }
 
-impl<Hash: OutputSizeUser, H, L> IvSizeUser for Nist<Hash, H, L> {
+impl<Hash: OutputSizeUser, H, D> IvSizeUser for Nist<Hash, H, D> {
     type IvSize = Hash::OutputSize;
 }
 
-impl<Hash: Digest, H, L> InnerIvInit for Nist<Hash, H, L> {
+impl<Hash: Digest, H, D> InnerIvInit for Nist<Hash, H, D> {
     fn inner_iv_init(digest: Hash, seed: &Iv<Self>) -> Self {
         Self(Rfc::inner_iv_init(digest, seed), seed.clone())
     }
 }
 
-impl<Hash: Digest + Clone, H: Unsigned, L> winternitz::Scheme for Nist<Hash, H, L>
+impl<Hash: Digest + Clone, H: Unsigned, D> winternitz::Scheme for Nist<Hash, H, D>
 where
-    Rfc<Hash, H, L>: winternitz::Scheme<Inner = Hash>,
+    Rfc<Hash, H, D>: winternitz::Scheme<Inner = Hash>,
 {
-    const W: u8 = <Rfc<Hash, H, L> as winternitz::Scheme>::W;
-    type SignatureLength = <Rfc<Hash, H, L> as winternitz::Scheme>::SignatureLength;
+    const W: u8 = <Rfc<Hash, H, D> as winternitz::Scheme>::W;
+    type SignatureLength = <Rfc<Hash, H, D> as winternitz::Scheme>::SignatureLength;
 
     fn chain(&self, chain_index: u16, hash_index: u8, element: &Element<Self>) -> Element<Self> {
         self.0.chain(chain_index, hash_index, element)
     }
 
     fn encode(message: &Element<Self>) -> impl Iterator<Item = u8> {
-        Rfc::<Hash, H, L>::encode(message)
+        Rfc::<Hash, H, D>::encode(message)
     }
 
     fn compress(&self, elements: impl IntoIterator<Item = Element<Self>>) -> Element<Self> {
@@ -95,12 +97,12 @@ where
     }
 }
 
-impl<Hash: Digest + Clone, H: Unsigned, L> merkle::Scheme for Nist<Hash, H, L>
+impl<Hash: Digest + Clone, H: Unsigned, D> merkle::Scheme for Nist<Hash, H, D>
 where
-    Rfc<Hash, H, L>: merkle::Scheme<Inner = Hash>,
+    Rfc<Hash, H, D>: merkle::Scheme<Inner = Hash>,
 {
-    type Height = <Rfc<Hash, H, L> as merkle::Scheme>::Height;
-    type Layers = <Rfc<Hash, H, L> as merkle::Scheme>::Layers;
+    type Height = <Rfc<Hash, H, D> as merkle::Scheme>::Height;
+    type Depth = <Rfc<Hash, H, D> as merkle::Scheme>::Depth;
 
     fn layer(&mut self, layer: u8) {
         self.0.layer(layer);
@@ -125,144 +127,144 @@ where
     }
 }
 
-impl<Hash: OutputSizeUser, H, L> IndexSize for Nist<Hash, H, L>
+impl<Hash: OutputSizeUser, H, D> IndexSize for Nist<Hash, H, D>
 where
-    Rfc<Hash, H, L>: IndexSize,
+    Rfc<Hash, H, D>: IndexSize,
 {
-    type Size = <Rfc<Hash, H, L> as IndexSize>::Size;
+    type Size = <Rfc<Hash, H, D> as IndexSize>::Size;
 }
 
 /// SP 800-208 `XMSS-SHA2_10_256` parameter set.
-pub type XmssSha2_10_256 = Nist<Sha256, U10, U1>;
+pub type XmssSha2_10_256 = Nist<Sha256, U10, U0>;
 
 /// SP 800-208 `XMSS-SHA2_16_256` parameter set.
-pub type XmssSha2_16_256 = Nist<Sha256, U16, U1>;
+pub type XmssSha2_16_256 = Nist<Sha256, U16, U0>;
 
 /// SP 800-208 `XMSS-SHA2_20_256` parameter set.
-pub type XmssSha2_20_256 = Nist<Sha256, U20, U1>;
+pub type XmssSha2_20_256 = Nist<Sha256, U20, U0>;
 
 /// SP 800-208 `XMSS-SHA2_10_192` parameter set.
-pub type XmssSha2_10_192 = Nist<Sha256_192, U10, U1>;
+pub type XmssSha2_10_192 = Nist<Sha256_192, U10, U0>;
 
 /// SP 800-208 `XMSS-SHA2_16_192` parameter set.
-pub type XmssSha2_16_192 = Nist<Sha256_192, U16, U1>;
+pub type XmssSha2_16_192 = Nist<Sha256_192, U16, U0>;
 
 /// SP 800-208 `XMSS-SHA2_20_192` parameter set.
-pub type XmssSha2_20_192 = Nist<Sha256_192, U20, U1>;
+pub type XmssSha2_20_192 = Nist<Sha256_192, U20, U0>;
 
 /// SP 800-208 `XMSS-SHAKE256_10_256` parameter set.
-pub type XmssShake256_10_256 = Nist<XofFixedWrapper<shake::Shake256, U32>, U10, U1>;
+pub type XmssShake256_10_256 = Nist<XofFixedWrapper<shake::Shake256, U32>, U10, U0>;
 
 /// SP 800-208 `XMSS-SHAKE256_16_256` parameter set.
-pub type XmssShake256_16_256 = Nist<XofFixedWrapper<shake::Shake256, U32>, U16, U1>;
+pub type XmssShake256_16_256 = Nist<XofFixedWrapper<shake::Shake256, U32>, U16, U0>;
 
 /// SP 800-208 `XMSS-SHAKE256_20_256` parameter set.
-pub type XmssShake256_20_256 = Nist<XofFixedWrapper<shake::Shake256, U32>, U20, U1>;
+pub type XmssShake256_20_256 = Nist<XofFixedWrapper<shake::Shake256, U32>, U20, U0>;
 
 /// SP 800-208 `XMSS-SHAKE256_10_192` parameter set.
-pub type XmssShake256_10_192 = Nist<XofFixedWrapper<shake::Shake256, U24>, U10, U1>;
+pub type XmssShake256_10_192 = Nist<XofFixedWrapper<shake::Shake256, U24>, U10, U0>;
 
 /// SP 800-208 `XMSS-SHAKE256_16_192` parameter set.
-pub type XmssShake256_16_192 = Nist<XofFixedWrapper<shake::Shake256, U24>, U16, U1>;
+pub type XmssShake256_16_192 = Nist<XofFixedWrapper<shake::Shake256, U24>, U16, U0>;
 
 /// SP 800-208 `XMSS-SHAKE256_20_192` parameter set.
-pub type XmssShake256_20_192 = Nist<XofFixedWrapper<shake::Shake256, U24>, U20, U1>;
+pub type XmssShake256_20_192 = Nist<XofFixedWrapper<shake::Shake256, U24>, U20, U0>;
 
 /// SP 800-208 `XMSSMT-SHA2_20/2_256` parameter set.
-pub type XmssMtSha2_20_2_256 = Nist<Sha256, U10, U2>;
+pub type XmssMtSha2_20_2_256 = Nist<Sha256, U10, U1>;
 
 /// SP 800-208 `XMSSMT-SHA2_20/4_256` parameter set.
-pub type XmssMtSha2_20_4_256 = Nist<Sha256, U5, U4>;
+pub type XmssMtSha2_20_4_256 = Nist<Sha256, U5, U3>;
 
 /// SP 800-208 `XMSSMT-SHA2_40/2_256` parameter set.
-pub type XmssMtSha2_40_2_256 = Nist<Sha256, U20, U2>;
+pub type XmssMtSha2_40_2_256 = Nist<Sha256, U20, U1>;
 
 /// SP 800-208 `XMSSMT-SHA2_40/4_256` parameter set.
-pub type XmssMtSha2_40_4_256 = Nist<Sha256, U10, U4>;
+pub type XmssMtSha2_40_4_256 = Nist<Sha256, U10, U3>;
 
 /// SP 800-208 `XMSSMT-SHA2_40/8_256` parameter set.
-pub type XmssMtSha2_40_8_256 = Nist<Sha256, U5, U8>;
+pub type XmssMtSha2_40_8_256 = Nist<Sha256, U5, U7>;
 
 /// SP 800-208 `XMSSMT-SHA2_60/3_256` parameter set.
-pub type XmssMtSha2_60_3_256 = Nist<Sha256, U20, U3>;
+pub type XmssMtSha2_60_3_256 = Nist<Sha256, U20, U2>;
 
 /// SP 800-208 `XMSSMT-SHA2_60/6_256` parameter set.
-pub type XmssMtSha2_60_6_256 = Nist<Sha256, U10, U6>;
+pub type XmssMtSha2_60_6_256 = Nist<Sha256, U10, U5>;
 
 /// SP 800-208 `XMSSMT-SHA2_60/12_256` parameter set.
-pub type XmssMtSha2_60_12_256 = Nist<Sha256, U5, U12>;
+pub type XmssMtSha2_60_12_256 = Nist<Sha256, U5, U11>;
 
 /// SP 800-208 `XMSSMT-SHA2_20/2_192` parameter set.
-pub type XmssMtSha2_20_2_192 = Nist<Sha256_192, U10, U2>;
+pub type XmssMtSha2_20_2_192 = Nist<Sha256_192, U10, U1>;
 
 /// SP 800-208 `XMSSMT-SHA2_20/4_192` parameter set.
-pub type XmssMtSha2_20_4_192 = Nist<Sha256_192, U5, U4>;
+pub type XmssMtSha2_20_4_192 = Nist<Sha256_192, U5, U3>;
 
 /// SP 800-208 `XMSSMT-SHA2_40/2_192` parameter set.
-pub type XmssMtSha2_40_2_192 = Nist<Sha256_192, U20, U2>;
+pub type XmssMtSha2_40_2_192 = Nist<Sha256_192, U20, U1>;
 
 /// SP 800-208 `XMSSMT-SHA2_40/4_192` parameter set.
-pub type XmssMtSha2_40_4_192 = Nist<Sha256_192, U10, U4>;
+pub type XmssMtSha2_40_4_192 = Nist<Sha256_192, U10, U3>;
 
 /// SP 800-208 `XMSSMT-SHA2_40/8_192` parameter set.
-pub type XmssMtSha2_40_8_192 = Nist<Sha256_192, U5, U8>;
+pub type XmssMtSha2_40_8_192 = Nist<Sha256_192, U5, U7>;
 
 /// SP 800-208 `XMSSMT-SHA2_60/3_192` parameter set.
-pub type XmssMtSha2_60_3_192 = Nist<Sha256_192, U20, U3>;
+pub type XmssMtSha2_60_3_192 = Nist<Sha256_192, U20, U2>;
 
 /// SP 800-208 `XMSSMT-SHA2_60/6_192` parameter set.
-pub type XmssMtSha2_60_6_192 = Nist<Sha256_192, U10, U6>;
+pub type XmssMtSha2_60_6_192 = Nist<Sha256_192, U10, U5>;
 
 /// SP 800-208 `XMSSMT-SHA2_60/12_192` parameter set.
-pub type XmssMtSha2_60_12_192 = Nist<Sha256_192, U5, U12>;
+pub type XmssMtSha2_60_12_192 = Nist<Sha256_192, U5, U11>;
 
 /// SP 800-208 `XMSSMT-SHAKE256_20/2_256` parameter set.
-pub type XmssMtShake256_20_2_256 = Nist<XofFixedWrapper<shake::Shake256, U32>, U10, U2>;
+pub type XmssMtShake256_20_2_256 = Nist<XofFixedWrapper<shake::Shake256, U32>, U10, U1>;
 
 /// SP 800-208 `XMSSMT-SHAKE256_20/4_256` parameter set.
-pub type XmssMtShake256_20_4_256 = Nist<XofFixedWrapper<shake::Shake256, U32>, U5, U4>;
+pub type XmssMtShake256_20_4_256 = Nist<XofFixedWrapper<shake::Shake256, U32>, U5, U3>;
 
 /// SP 800-208 `XMSSMT-SHAKE256_40/2_256` parameter set.
-pub type XmssMtShake256_40_2_256 = Nist<XofFixedWrapper<shake::Shake256, U32>, U20, U2>;
+pub type XmssMtShake256_40_2_256 = Nist<XofFixedWrapper<shake::Shake256, U32>, U20, U1>;
 
 /// SP 800-208 `XMSSMT-SHAKE256_40/4_256` parameter set.
-pub type XmssMtShake256_40_4_256 = Nist<XofFixedWrapper<shake::Shake256, U32>, U10, U4>;
+pub type XmssMtShake256_40_4_256 = Nist<XofFixedWrapper<shake::Shake256, U32>, U10, U3>;
 
 /// SP 800-208 `XMSSMT-SHAKE256_40/8_256` parameter set.
-pub type XmssMtShake256_40_8_256 = Nist<XofFixedWrapper<shake::Shake256, U32>, U5, U8>;
+pub type XmssMtShake256_40_8_256 = Nist<XofFixedWrapper<shake::Shake256, U32>, U5, U7>;
 
 /// SP 800-208 `XMSSMT-SHAKE256_60/3_256` parameter set.
-pub type XmssMtShake256_60_3_256 = Nist<XofFixedWrapper<shake::Shake256, U32>, U20, U3>;
+pub type XmssMtShake256_60_3_256 = Nist<XofFixedWrapper<shake::Shake256, U32>, U20, U2>;
 
 /// SP 800-208 `XMSSMT-SHAKE256_60/6_256` parameter set.
-pub type XmssMtShake256_60_6_256 = Nist<XofFixedWrapper<shake::Shake256, U32>, U10, U6>;
+pub type XmssMtShake256_60_6_256 = Nist<XofFixedWrapper<shake::Shake256, U32>, U10, U5>;
 
 /// SP 800-208 `XMSSMT-SHAKE256_60/12_256` parameter set.
-pub type XmssMtShake256_60_12_256 = Nist<XofFixedWrapper<shake::Shake256, U32>, U5, U12>;
+pub type XmssMtShake256_60_12_256 = Nist<XofFixedWrapper<shake::Shake256, U32>, U5, U11>;
 
 /// SP 800-208 `XMSSMT-SHAKE256_20/2_192` parameter set.
-pub type XmssMtShake256_20_2_192 = Nist<XofFixedWrapper<shake::Shake256, U24>, U10, U2>;
+pub type XmssMtShake256_20_2_192 = Nist<XofFixedWrapper<shake::Shake256, U24>, U10, U1>;
 
 /// SP 800-208 `XMSSMT-SHAKE256_20/4_192` parameter set.
-pub type XmssMtShake256_20_4_192 = Nist<XofFixedWrapper<shake::Shake256, U24>, U5, U4>;
+pub type XmssMtShake256_20_4_192 = Nist<XofFixedWrapper<shake::Shake256, U24>, U5, U3>;
 
 /// SP 800-208 `XMSSMT-SHAKE256_40/2_192` parameter set.
-pub type XmssMtShake256_40_2_192 = Nist<XofFixedWrapper<shake::Shake256, U24>, U20, U2>;
+pub type XmssMtShake256_40_2_192 = Nist<XofFixedWrapper<shake::Shake256, U24>, U20, U1>;
 
 /// SP 800-208 `XMSSMT-SHAKE256_40/4_192` parameter set.
-pub type XmssMtShake256_40_4_192 = Nist<XofFixedWrapper<shake::Shake256, U24>, U10, U4>;
+pub type XmssMtShake256_40_4_192 = Nist<XofFixedWrapper<shake::Shake256, U24>, U10, U3>;
 
 /// SP 800-208 `XMSSMT-SHAKE256_40/8_192` parameter set.
-pub type XmssMtShake256_40_8_192 = Nist<XofFixedWrapper<shake::Shake256, U24>, U5, U8>;
+pub type XmssMtShake256_40_8_192 = Nist<XofFixedWrapper<shake::Shake256, U24>, U5, U7>;
 
 /// SP 800-208 `XMSSMT-SHAKE256_60/3_192` parameter set.
-pub type XmssMtShake256_60_3_192 = Nist<XofFixedWrapper<shake::Shake256, U24>, U20, U3>;
+pub type XmssMtShake256_60_3_192 = Nist<XofFixedWrapper<shake::Shake256, U24>, U20, U2>;
 
 /// SP 800-208 `XMSSMT-SHAKE256_60/6_192` parameter set.
-pub type XmssMtShake256_60_6_192 = Nist<XofFixedWrapper<shake::Shake256, U24>, U10, U6>;
+pub type XmssMtShake256_60_6_192 = Nist<XofFixedWrapper<shake::Shake256, U24>, U10, U5>;
 
 /// SP 800-208 `XMSSMT-SHAKE256_60/12_192` parameter set.
-pub type XmssMtShake256_60_12_192 = Nist<XofFixedWrapper<shake::Shake256, U24>, U5, U12>;
+pub type XmssMtShake256_60_12_192 = Nist<XofFixedWrapper<shake::Shake256, U24>, U5, U11>;
 
 #[cfg(test)]
 mod tests {
