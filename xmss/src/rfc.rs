@@ -448,3 +448,101 @@ pub type XmssMtShake_60_6_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U10, 
 
 /// RFC 8391 `XMSSMT-SHAKE_60/12_512` parameter set.
 pub type XmssMtShake_60_12_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U5, U12>;
+
+#[cfg(test)]
+mod tests {
+    use super::XmssSha2_10_256;
+    use crate::tests::{hex, reference_vector};
+
+    #[test]
+    fn reference() {
+        // XMSS-SHA2_10_256: expand_seed in the C reference was changed to
+        // RFC 8391 Section 3.1.7: PRF(SK_SEED, toByte(i, 32)) for each chain i.
+        const PUBLIC_KEY: &[u8] = &hex::<64>(concat!(
+            "e68570fbe70a2c2c025dc36cb5f3fc2a6ceeb0771348619e6996694747fb5022",
+            "2424242424242424242424242424242424242424242424242424242424242424",
+        ));
+        const SIGNATURE: &[u8] = &hex::<2500>(concat!(
+            "00000000c1bdfabaaccba6cd9e2a6fed1f897c9627ff6205dbc06425f856ef97",
+            "02f32abf1dc9c37e858b4724727b20a1642af09d9db4557f3fb8776844ea585c",
+            "1ad08823ad92b281c912e7b568ac74a35ad202dca72511e3a75b1d15893bf782",
+            "9db756b20f1259c7ae0cfd46e70a668668ce8e3b989d25cd5466b21e1b9f8e7a",
+            "eb63b7c9c74a403aed85df6c99c98121cf9d8df7c5bdecf11a2b43a5771fdbd3",
+            "839910dd2de1fcb5473d62bf5b8acf613fe4e8c3d7d40426d5666d75ce926179",
+            "1fd29d0d080b6a0ca61bb7ab91ae2264bc11cedfdf2b32dce8fc08b908732567",
+            "6fa1ee593ce0bf9220f103b9ee0ae7bbfbc1a0f3d352b8654b55972fedef89af",
+            "843db897cf8689a801f48c2dce05711a3b1d3620221f5a5bcb2d91366e0c046f",
+            "af2f5b8081fe8fb21cf069da8999bfca031089d62cfb9e812db79bcdf32c2dd5",
+            "c6bcd164d96d88df0bd20b2669ec2c7bccf401e0c6bb5e995e85feca48806457",
+            "30c2382bcf53d787e5c385eb311224a7819bfa09aea6da310b23eee8551bebf7",
+            "fa131bd006e9989028f2f40970b9c793e30b838e1d2032513ab3acc8cff77242",
+            "aa3d3ba80306f933ee3633655080b11724687720536a81ce9a2a7ed155b318c4",
+            "5df84c919d3f55362eee95819fde75c75cc24260bf060f43facc8f6bdb9697c6",
+            "6e0fe45136115123d7c50654f7813f932b0406836d8829cf69964f94c3cc90e9",
+            "ed1c456c5c8e0306d4cd3c51e3eb0d7ea6f9589dc97b9ff62f7a77276cb2cac5",
+            "1fea3f536ff16b42e56aa24b194c0028a84766e89518e3aedb05532f53e441cf",
+            "f3bc8107a45ea43ea71cf9b9f4b27b4a1e54a3f6420fabbd7dcb0dd13769f3d7",
+            "62e6f08f759a2332614dd08fedb8c2c31b265bae42c8839975cad5e10adf6868",
+            "88588f97f8b2ed6d1ec2e131165d66cd2ce158e92d0f5f50e8ebb5ce9c027ca8",
+            "df170b16b6c1700308b9bc8762f2039a3e3c7b1f2556a841c95ba8ad3ebdcad2",
+            "d4589c1c369d62aee96c32d450616acde39c880dc67996a4999568fdb16412f7",
+            "d89370306172ea23b58f1b03771c048017e3de3a7d4470daf3d7432fd6fe2ef9",
+            "21653074cb4113a6ca00abb23a426d24838713c3b3c604b71761ad92070f4489",
+            "6247b824f9f5e05ea2c5dda121f73a4d8b225c550154801411ab37a6cc098108",
+            "95508f5279ca0876abe33ffac906a34014070fd7460bb1ea6d3643789079f776",
+            "da20a74a62143236ec4ac1931994eef1a0fe1ca799f477ecf5dba1223a9b80ec",
+            "3242c2dfc618657bf19ecec6e9d8423ee90567be020b1b2349ce437b95cfee24",
+            "c242a3029f141cd694defde876685f142e0ecf8140520d1fa6c12e67bfac224b",
+            "70984706dfb4e09456e5f1452bb407be9e836617bf738e7c7f2824c49a86a03e",
+            "c5057fcf89c38793297e9b4883081ba455ae424d3ccab0c16fe170beda2e7c94",
+            "deb0d65fde9188958a2de6d6a48e25e04da51aed7e1ac54898b7bcec3b11228d",
+            "e5880ac6eb31017ceb0facc56f2f8ae5132bfb275694f8d7ce21ebfad3384d74",
+            "a835a94ec30a9b1e13a019102df3804d33d05ba8032962a5f44ff7c901ee1b88",
+            "5ed1cf1860cb3896737fcce686d72c14c2d03c67996f78a87619a43db1c15c28",
+            "9905e64215059a9672f0e5998c371f7b259b5c49d5d525c04e4445ca7355b833",
+            "f56e4435bbd7c3ffff90cff8ae98e4ea0cacd5b9a9d7d358d8d409dac93124ed",
+            "36989b160a914de7d6823b1a3244b57df06c7b66765f801a5e0dc60315bebac7",
+            "03c646d262423e592a3f2bc31e712b06760e3c1a383970db843029cd42d21936",
+            "f8eb001acee6287e40fd1b05fef68a9e61d00c6d83ff9dfceacc21d348127d39",
+            "84d010a8e0ba2583dcb8c1d2d21748a50d248295b9d4ab19ba86a4e7f195b3ff",
+            "9e59277e1417bc79723cfbc6b8d6ed6fdc8dce83b1650b553c7dd72ce7adcfd4",
+            "2deb74b7e0635aeb4b771972c73bad5a8951181a689fc09c954fe6472dc83267",
+            "396188c6a61a00be7a16d943688cfd21b09c71661aea8264dc3170d853fa53aa",
+            "bec8cb2c13191a49d83cc3bbf5e879a2e361da1a63a29d7a3a2a72af43edf51a",
+            "0718dbf3d52c7d31de1484a03bacab503e7ae38b7c9253c189c9397fb780c093",
+            "61071a4ffaddb9a69ec991b577857a72057a7cb7b41021a4b93251619c9d4b7a",
+            "9535c913d2ea363a1478ba84bf9ca32cd09f435db6f1a55938928fe0e4b2d135",
+            "44aee8e2f174a156c7d0ab088b46afc13c8464a1eaa4bcf9afc8c31599634e3e",
+            "70db55511a400a9bc2e6a9e2ee1f5344f17528d73fabc894a2a2130885cb44a8",
+            "d28bc34476bc391b35e08faa4e08f66eaf25ca7d1410eb31f100f4ebec87f8ee",
+            "1402ee721990929459ae5f7bfb763d12706387516ed2fd6f1a6cc01ccff689d0",
+            "52b7907802bbfa5d31cbcba82847a90ad9977d894071f595edbb6b8ac2c0a1b1",
+            "85c17ff009ff750b94b632ce3d611311bb780fde869986dad6328cc0ae20671a",
+            "2453368b414de39eb4300a45b0cf907d49ae59fa07130d93523789ef03260e73",
+            "53e2541ddcab8e73567cf0417b0ada7e2dda3f902c5bc1927b64f1faeb871cf6",
+            "3523e3a35246776f9246881dda15ddc9e66dbab6b0bec48d47e833df6520ad09",
+            "7b43eea47c7aa154a8ace8fe6b71e6b4b1061d9004bf346f2bf7521f2f1c5442",
+            "771c4950484b3e1c4fd6ad77b55ea9c23dae5bc5905824ade7d97ef75478a09c",
+            "2166a0d0ef7644e5432421efe0281f71f1a9ae43efaa3919f897ec1b1fa6765a",
+            "78d3714bb49e70e9dcfb0e5069d5458f7a97d3ca9ab5dba64693cfb5e9c4477f",
+            "afa6db3924363b38f86df0b79a7b6020f7e812d59eff2c968a0e5cc7d8ff277f",
+            "302d9adef930ab4085316d39050017812ab7a935222b76dc2c2cd7c7d70887d2",
+            "b2dea55d69cdf9b4fd55931ca2aed432e373240aba86ae0232ae42e480aba918",
+            "04b9ccc1db410fe9044126aeecdd1bd1027c11104b54e27327e618daccdef22b",
+            "f2b0bc268ac7eb55a26e4884c3b9c9e6a912b23c54cb900ea8cddcae7e5b00a9",
+            "1b14a980e8cf422449a5dea4ca99de1122e0f4586838b1d43a026cf86a026d8b",
+            "a8354b1af8eeebe76da674f7ca0a9f883cde3f53509e7651a38b58fbc66b0f52",
+            "97674f5fbba7d8b8823ea98741207341eb7fb33846ebb67976f1e8c33e769f02",
+            "76ca9db37fa80c7c1ffa83fc88ad4ddc03848a6f581afe9b3cdf5f500b78d014",
+            "3fc38cf19c89c6c8288b6a36ed834ec4f5f969373f57ec8910528cd8252a87d6",
+            "65e979454e4f329a612a80dfbf1216b3c85a74fcee9258c4df32d2a03aa38541",
+            "cbb8f7c73f9e9bf536e28e27fabca64fc3a0ae60f295801d016df48b93576b3c",
+            "e543258419a99961c943e9036c270d02e6b91a5d639dbd87ba36dd94a041d796",
+            "baf1a2f0ad3b50b0e7d2cf8fb8cadaf79d7cbdd42a4fbc51ea4bd3a4fea03c04",
+            "12b64d58bca05c25c9069e95311680c7488842099a9d85cca5461b290c7456a4",
+            "e1194aaeeb8a0477a64ad7e20d252fa589ba1cd1fde4164942b765a8630f9e3c",
+            "1971b58f",
+        ));
+        reference_vector::<XmssSha2_10_256>(PUBLIC_KEY, SIGNATURE);
+    }
+}

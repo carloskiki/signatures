@@ -113,3 +113,36 @@ impl_spki!(Nist, Sha256, 0, 0);
 impl_spki!(Nist, Sha256_192, 12, 32);
 impl_spki!(Nist, XofFixedWrapper<shake::Shake256, U32>, 15, 40);
 impl_spki!(Nist, XofFixedWrapper<shake::Shake256, U24>, 18, 48);
+
+#[cfg(all(test, feature = "alloc"))]
+mod tests {
+    use super::{AssociatedAlgorithmIdentifier, Spki};
+    use crate::{VerifyingKey, nist::XmssMtSha2_20_4_192, rfc::XmssSha2_10_256};
+    use hbss::{
+        spki::{DecodePublicKey, EncodePublicKey},
+        winternitz::Element,
+    };
+    use sha2::digest::common::Iv;
+
+    fn spki_roundtrip<S: Spki + AssociatedAlgorithmIdentifier>() {
+        let mut root = Element::<S>::default();
+        root.fill(0x42);
+        let mut seed = Iv::<S>::default();
+        seed.fill(0x24);
+        let key = VerifyingKey::<S> { root, seed };
+        let encoded = key.to_public_key_der().expect("encode SPKI");
+        let decoded =
+            VerifyingKey::<S>::from_public_key_der(encoded.as_bytes()).expect("decode SPKI");
+        assert_eq!(decoded, key);
+    }
+
+    #[test]
+    fn rfc_public_key_roundtrip() {
+        spki_roundtrip::<XmssSha2_10_256>();
+    }
+
+    #[test]
+    fn nist_public_key_roundtrip() {
+        spki_roundtrip::<XmssMtSha2_20_4_192>();
+    }
+}

@@ -507,3 +507,100 @@ impl<S: merkle::Scheme<Height: CacheCompatible> + IndexSize> Verifier<Signature<
         self.multipart_verify(&[msg], signature)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::nist::Sha256_192;
+    use sha2::{
+        Sha256,
+        digest::consts::{U2, U5},
+    };
+
+    fn signing_key<S: merkle::Scheme<Height: CacheCompatible>>(
+        initial_index: u64,
+    ) -> SigningKey<S> {
+        let mut secret = Element::<S>::default();
+        secret.fill(0x42);
+        let mut prf_seed = Element::<S>::default();
+        prf_seed.fill(0x19);
+        let mut seed = Iv::<S>::default();
+        seed.fill(0x24);
+        SigningKey::new(secret, prf_seed, seed, initial_index)
+    }
+
+    fn exhaustion<S: merkle::Scheme<Height: CacheCompatible> + IndexSize>() {
+        let mut key = signing_key::<S>(0);
+        let capacity = 1u64 << (S::Height::U32 * S::Layers::U32);
+        let message = b"test message";
+        for index in 0..capacity {
+            let signature = key.try_sign(message).expect("sign with remaining leaf");
+            assert_eq!(signature.index(), index);
+            key.verifying_key
+                .verify(message, &signature)
+                .expect("verify signature");
+        }
+        assert!(key.try_sign(message).is_err());
+        assert!(signing_key::<S>(capacity).try_sign(message).is_err());
+    }
+
+    pub(super) const fn hex<const N: usize>(encoded: &str) -> [u8; N] {
+        match const_hex::const_decode_to_array(encoded.as_bytes()) {
+            Ok(bytes) => bytes,
+            Err(_) => panic!("invalid reference vector hex"),
+        }
+    }
+
+    // Complete public keys (root || PUB_SEED) and detached signatures generated and
+    // verified with XMSS/xmss-reference commit 171ccbd26f098542a67eb5d2b128281c80bd71a6:
+    // https://github.com/XMSS/xmss-reference/tree/171ccbd26f098542a67eb5d2b128281c80bd71a6
+    // Both vectors use index zero and the test seeds: SK_SEED = [0x42; n],
+    // SK_PRF = [0x19; n], and PUB_SEED = [0x24; n]. The reference calls were
+    // xmssmt_core_seed_keypair, xmss_core_sign, and xmss_core_sign_open.
+    // These are generated reference outputs, not vectors published in the standards.
+    pub(super) fn reference_vector<S>(expected_public_key: &[u8], expected_signature: &[u8])
+    where
+        S: merkle::Scheme<Height: CacheCompatible> + IndexSize,
+        Signature<S>: SignatureEncoding<Repr = Signature<S>> + AsRef<[u8]>,
+        for<'a> Signature<S>: TryFrom<&'a [u8], Error = Error>,
+    {
+        const MESSAGE: &[u8] = b"XMSS reference vector";
+
+        let mut key = signing_key::<S>(0);
+        let n = Element::<S>::default().len();
+        assert_eq!(key.verifying_key.root.as_slice(), &expected_public_key[..n]);
+        assert_eq!(key.verifying_key.seed.as_slice(), &expected_public_key[n..]);
+        let signature =
+            Signature::<S>::try_from(expected_signature).expect("decode reference signature");
+        key.verifying_key
+            .verify(MESSAGE, &signature)
+            .expect("verify C reference signature");
+        assert!(
+            key.verifying_key
+                .verify(b"YMSS reference vector", &signature)
+                .is_err()
+        );
+        let actual = key.try_sign(MESSAGE).expect("sign reference message");
+        assert_eq!(actual.to_bytes().as_ref(), expected_signature);
+    }
+
+    #[test]
+    fn rfc_xmss_exhaustion() {
+        exhaustion::<Rfc<Sha256, U5, U1>>();
+    }
+
+    #[test]
+    fn rfc_xmssmt_exhaustion() {
+        exhaustion::<Rfc<Sha256, U2, U2>>();
+    }
+
+    #[test]
+    fn nist_xmss_exhaustion() {
+        exhaustion::<Nist<Sha256_192, U5, U1>>();
+    }
+
+    #[test]
+    fn nist_xmssmt_exhaustion() {
+        exhaustion::<Nist<Sha256_192, U2, U2>>();
+    }
+}

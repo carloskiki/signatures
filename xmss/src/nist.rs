@@ -263,3 +263,68 @@ pub type XmssMtShake256_60_6_192 = Nist<XofFixedWrapper<shake::Shake256, U24>, U
 
 /// SP 800-208 `XMSSMT-SHAKE256_60/12_192` parameter set.
 pub type XmssMtShake256_60_12_192 = Nist<XofFixedWrapper<shake::Shake256, U24>, U5, U12>;
+
+#[cfg(test)]
+mod tests {
+    use super::XmssSha2_10_192;
+    use crate::tests::{hex, reference_vector};
+
+    #[test]
+    fn reference() {
+        // XMSS-SHA2_10_192: unmodified C reference, using SP 800-208 PRFkeygen.
+        const PUBLIC_KEY: &[u8] = &hex::<48>(concat!(
+            "414a7ddb55551fd130e43c95d3a019df98bfe9695b3468b02424242424242424",
+            "24242424242424242424242424242424",
+        ));
+        const SIGNATURE: &[u8] = &hex::<1492>(concat!(
+            "00000000e8f8900b498c3279ad4f7cf5c78eaeffa1f276e412df661118b3076a",
+            "ec7d4ff3f7e1c22143c7c84a3b13f7ad2d22d4dbbc9cd1618c7a84ff4482c903",
+            "341364624341f263c89c67eb92b45768dee56f3ad728b7dfae8730031b8b857a",
+            "470bed162a6a75d9b2ba1bef9b991d5f2f6cabcf5e3cf988b55e63d2e0a0fd75",
+            "22608eff740235183221bfba8ad2e544044b6c2face58dc34de6f1def3bb47f3",
+            "a7ae9934120fbca4dce545bfd1a03ead9af5a19a815da3577023a8e79aaafacb",
+            "4f0779fa5a6024c53ee2e4b76d42c7340bcfe4a39b4d665bbb232a01793d8469",
+            "86d3745b1ffb5af3f2390df98b01d6c745c656b05fae9aefc04668e2ef6244b9",
+            "722711237b5bf500f6616ab7ec0cab54daaeadecfaef7cef5ae27fcf8e6c06ba",
+            "77da39e0f3e31d5598ff9a5b689ccf0155fd2f6030848f2e43f4ebf48db9ed72",
+            "bc62bb8278f01b66d9e190d813a33378aa1c1657bc39d93691b5f3113993a97f",
+            "e59533f16959bb24d342a8d99ffd31254288f9636be4fe0f5fab81d28f7de96e",
+            "0b2d272226a79cd2788503e41daf9de5c62794ea407dae56d77e0d57969acf8e",
+            "217a47b7ffa5ceea984128b37a252e6404f36dc952403795af7371f87427bfed",
+            "a7f363f4348a27ecf3a19eca842fe5f734010355678b34bf8e4108de019d71fb",
+            "423401d903cad979c7f68e2d9c052c41e10a038ec6c017280d8425cfbba2a4e4",
+            "e08d5115f55e12a8c861678ee8577e3b207a704f7e02a612b910efb91a94aa72",
+            "baccd1f1aa6400680bbfec98dc4fd4ed9cc8395461d09c1ed1144c8ac7d048ac",
+            "49a6df01db3341e482972fd5b1c0a24710ea172db9647046cc14f7ddb37ed6ad",
+            "2323b0e52a716cf238e9fbafbae0a2f44f79ac080b7bc3007e0a8054fedb737a",
+            "9b3e1a85d1fc6c3d7a84d69fa92844fb4d9d2dafaf1bc2186a5ec871e65071f0",
+            "73cdfa1ae1169d6345e563c6757c6155783deef778dbf687f7b96393a95ffbf2",
+            "1c745a6487bb9505bbc5d0bc3a44c5b5c36b26d0d1f06d90dd3e16c741278f51",
+            "0ae77ff3c8ee56d7b310ad8973fb26c1044d5668cafd5391a17b29d44a1b6fbe",
+            "462f355c917bcfba24a5e88550ffd172185afaacfff9f9592013b72b642237f2",
+            "ad04c11dc1ee6f188bd29199fe5bec3b725865fee3edac1d02d1cb08c16d5b49",
+            "95dc7c91c289f4d7883eb385d37c1d31c3f589b116fbafb833d8444c8f86b7f3",
+            "9f27258dffc8167d29b1f0a1b07957ee3af06902058d034baa81b4d92ac2dda2",
+            "8cb7046bd53a8e6782377a7205ae12aabd40843afbf81690fdab918741fc9c5e",
+            "1f13bdd2e3f88a8c3bc50d09e60018a848acd6c651536695b9c09d4d2f679914",
+            "4bb225cf5ff1a54a1bccf975e95f538cd7f6078863c0d4a8d4981ee24e7636a5",
+            "33060f8218695ac5f5f991d3274ea54873db35c2bfcdd13af009a281cc14340b",
+            "4ce8ec15c8e253ffdcdddc618f0ba8e72d59df85ca2120440d219c1b7ed3745d",
+            "638659f8f615cc5f7db45a3d72ceeedb6f2488b9fa5cdecf172534a05d0143f2",
+            "98b7292ca99d9f29641d116ab099bad20ef000b170575ec7b15f5109622f0ed1",
+            "19bb942f381b874f9e420fbf26bbc5ead865cc972ae5a60399fa5fc01bbf3885",
+            "8f9df5f7fe7579573220156070b76f130abb10eb743e03cafedec5b4ae1ab022",
+            "1ca7a2b708fab7bee24d3fe3c55797e08ceb66153f08df2e3babc2d7cee23f59",
+            "7a71b82f10cd6f7b761fa16faa317e6d53bf6a6c70bc86722e48844203b18d20",
+            "d55c2d17dc529243105e405d74c46984d6b4f0104a2c7f0706f44933b20e2efb",
+            "f75c85f71629e509cfe9c2cac50fc83efb5b470ce98f0373c5ff69fd6960eb86",
+            "22971e8bec1f0ffaa2aae2576682afcb0b7f34aa9f10369a038cdf702fdfb51b",
+            "20e23d40afa21524ec9288edafbf99d0e77d30f769509ccbf7440407f0ff6354",
+            "f8c0d7dcbf216d8621db0075c11d458a67773d3582abbb0aa55e369688ab85be",
+            "505ce6e40a3af95ab9ae356fc692f667aef223455e77cb88c229d7f46e4954a5",
+            "f64376f21d276781a6d961ee08c48b811c8467bf7553beacad296a9ad9cbd449",
+            "e6bb127baf53bf7ca664cfec45a3193488176274",
+        ));
+        reference_vector::<XmssSha2_10_192>(PUBLIC_KEY, SIGNATURE);
+    }
+}
