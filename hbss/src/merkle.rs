@@ -6,7 +6,7 @@
 use core::{
     cmp::{Eq, Ord, Ordering},
     hash::{Hash, Hasher},
-    ops::{Add, Mul},
+    ops::Mul,
 };
 use digest::{
     Digest,
@@ -23,24 +23,28 @@ pub trait Scheme: winternitz::Scheme {
     type Height: ArraySize + NonZero + IsLessOrEqual<U32, Output = True>;
     /// The number of layers above the bottom tree. A single tree has order zero.
     ///
-    /// The total height across all `Order + 1` layers is at most 64.
-    type Order: ArraySize
-        + Add<U1, Output: ArraySize + Mul<Self::Height, Output: IsLessOrEqual<U64, Output = True>>>;
+    /// The height above the bottom tree is at most 64, so its tree index fits in `u64`.
+    type Order: ArraySize + Mul<Self::Height, Output: IsLessOrEqual<U64, Output = True>>;
 
     /// Set the current layer of the scheme.
+    ///
+    /// Set the leaf separately before using a WOTS+ key in that layer.
     ///
     /// The caller must ensure that `layer <= Self::Order::U8` to avoid unspecified behavior.
     fn layer(&mut self, layer: u8);
 
-    /// For the current layer, set the leaf index of the scheme.
+    /// Set the leaf index within the current tree without changing the tree address.
     ///
     /// The caller must ensure that `leaf < 2^Self::Height` to avoid unspecified behavior.
     fn leaf(&mut self, leaf: u32);
 
-    /// Sets the full signature index across all layers.
+    /// Sets the tree index at layer zero, regardless of the currently selected layer.
     ///
-    /// The caller must ensure that `index < 2^(Self::Height * (Self::Order + 1))`.
-    fn index(&mut self, index: u64);
+    /// At layer `j`, the tree index is this value shifted right by `j * Self::Height`.
+    /// This does not select a layer or set a leaf index.
+    ///
+    /// The caller must ensure that `index < 2^(Self::Height * Self::Order)`.
+    fn base_tree_index(&mut self, index: u64);
 
     /// Compute the parent of a node and its sibling at the given height and index, returning the
     /// parent and its index.
@@ -58,30 +62,39 @@ pub trait Scheme: winternitz::Scheme {
 
 /// Reconstructs the top root from a node and signatures for consecutive upper layers.
 ///
-/// Creates a scheme from `seed` and selects the full signature `index`, which must be less than
-/// `2^(S::Height * (S::Order + 1))`. Fewer signatures start reconstruction above the bottom layer; an
-/// empty iterator returns `node` unchanged.
+/// `base_tree_index` and `bottom_leaf` select the signing key at layer zero.
+/// Fewer signatures start reconstruction above the bottom layer.
+/// An empty iterator returns `node` unchanged.
 ///
 /// The iterator must contain at most `S::Order + 1` entries, each with at most `S::Height` path
-/// nodes, otherwise the behavior is unspecified.
+/// nodes. The indices must satisfy the bounds of [`Scheme::base_tree_index`] and [`Scheme::leaf`].
 pub fn root_from_signature<'a, S: Scheme>(
     seed: &Iv<S>,
-    index: u64,
+    base_tree_index: u64,
+    bottom_leaf: u32,
     node: &Element<S>,
     signatures: impl ExactSizeIterator<Item = (&'a Signature<S>, &'a [Element<S>])>,
 ) -> Element<S> {
     let mut scheme = S::inner_iv_init(S::Inner::new(), seed);
-    scheme.index(index);
+    scheme.base_tree_index(base_tree_index);
     let layer_count = S::Order::USIZE + 1;
     let base_layer = layer_count.saturating_sub(signatures.len());
     let mask = (1u64 << S::Height::USIZE) - 1;
+    let upper_leaves = (0..S::Order::USIZE).map(|layer| {
+        // Each upper leaf is a group of at most 32 bits in the base tree index.
+        ((base_tree_index >> (layer * S::Height::USIZE)) & mask) as u32
+    });
+    let leaves = core::iter::once(bottom_leaf)
+        .chain(upper_leaves)
+        .skip(base_layer);
     let mut node = node.clone();
-    for (offset, (signature, authentication_path)) in signatures.enumerate() {
+    for (offset, ((signature, authentication_path), mut index)) in
+        signatures.zip(leaves).enumerate()
+    {
         let layer = base_layer + offset;
-        // The iterator covers at most 64 layers since each layer has nonzero height.
+        // The layer number is at most 64 since each tree has nonzero height.
         scheme.layer(layer as u8);
-        // The mask retains at most 32 bits, so the leaf index fits in u32.
-        let mut index = ((index >> (layer * S::Height::USIZE)) & mask) as u32;
+        scheme.leaf(index);
         let base_height = S::Height::USIZE.saturating_sub(authentication_path.len());
         node = scheme.verifying_key_from_signature(&node, signature);
 
@@ -486,7 +499,7 @@ mod tests {
     }
 
     struct TestScheme<H> {
-        index: u64,
+        index: u32,
         leaf_selections: usize,
         leaves_generated: Cell<usize>,
         parents_computed: Cell<usize>,
@@ -531,16 +544,13 @@ mod tests {
         }
         fn verifying_key(&self, _: &Node) -> Node {
             self.leaves_generated.set(self.leaves_generated.get() + 1);
-            // The test scheme has one layer with a u32 leaf address.
-            let address = self.index as u32;
-            leaf(address)
+            leaf(self.index)
         }
     }
 
     impl<H> Scheme for TestScheme<H>
     where
         H: ArraySize + NonZero + IsLessOrEqual<U32, Output = True>,
-        U1: Mul<H, Output: IsLessOrEqual<U64, Output = True>>,
     {
         type Height = H;
         type Order = U0;
@@ -549,11 +559,9 @@ mod tests {
 
         fn leaf(&mut self, index: u32) {
             self.leaf_selections += 1;
-            self.index = u64::from(index);
-        }
-        fn index(&mut self, index: u64) {
             self.index = index;
         }
+        fn base_tree_index(&mut self, _: u64) {}
         fn parent(&self, height: u8, index: u32, node: &Node, sibling: &Node) -> (Node, u32) {
             self.parents_computed.set(self.parents_computed.get() + 1);
             let (left, right) = if index.is_multiple_of(2) {
@@ -618,7 +626,7 @@ mod tests {
         assert_eq!(root, reference(H::USIZE, 0));
         assert_eq!(scheme.leaves_generated.get(), count);
         assert_eq!(scheme.parents_computed.get(), count - 1);
-        assert_eq!(scheme.index, u64::from(leaf_count - 1));
+        assert_eq!(scheme.index, leaf_count - 1);
         assert_eq!(scheme.leaf_selections, count);
         for index in 0..chunk_size {
             let address = test_address(index);
