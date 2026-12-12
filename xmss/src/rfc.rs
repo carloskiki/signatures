@@ -28,8 +28,10 @@ use sha2::digest::{
 /// See the type aliases in this module for RFC 8391 parameter sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Rfc<Hash: OutputSizeUser, H, O> {
-    /// The full signature index, shared by all hypertree layers.
-    pub index: u64,
+    /// The tree index at layer zero.
+    pub base_tree_index: u64,
+    /// The leaf index within the currently selected tree.
+    pub leaf_index: u32,
     /// The current hypertree layer, numbered from zero.
     pub layer: u8,
     digest: Hash,
@@ -63,7 +65,8 @@ impl<Hash: Digest, H, O> InnerIvInit for Rfc<Hash, H, O> {
         digest.update(&prefix[Hash::OutputSize::USIZE - prefix_len(Hash::OutputSize::USIZE)..]);
         digest.update(seed);
         Self {
-            index: 0,
+            base_tree_index: 0,
+            leaf_index: 0,
             layer: 0,
             digest,
             parameters: PhantomData,
@@ -72,20 +75,22 @@ impl<Hash: Digest, H, O> InnerIvInit for Rfc<Hash, H, O> {
 }
 
 impl<Hash: Digest + Clone, H: Unsigned, O> Rfc<Hash, H, O> {
+    pub(crate) fn tree_index(&self) -> u64 {
+        // At a layer above all 64 bits of the base tree index, the tree index is zero.
+        self.base_tree_index
+            .checked_shr(u32::from(self.layer) * H::U32)
+            .unwrap_or(0)
+    }
+
     // RFC 8391, Sections 2.5 and 5.1 (addressed PRF).
     fn prf(&self, kind: u8, high_index: u32, low_index: u32, bit_mask: u8) -> Output<Hash> {
-        let index = self.index >> (usize::from(self.layer) * H::USIZE);
-        let tree = index >> H::USIZE;
-        // H::USIZE is guaranteed to be <= 32, so this cast is safe.
-        #[allow(clippy::cast_possible_truncation)]
-        let address = (index & ((1u64 << H::USIZE) - 1)) as u32;
         let mut digest = self.digest.clone();
         digest.update(u32::from(self.layer).to_be_bytes());
-        digest.update(tree.to_be_bytes());
+        digest.update(self.tree_index().to_be_bytes());
         digest.update([0; 3]);
         digest.update([kind]);
         // Hash tree addresses have a zero padding word instead of a leaf address.
-        digest.update(if kind == 2 { 0 } else { address }.to_be_bytes());
+        digest.update(if kind == 2 { 0 } else { self.leaf_index }.to_be_bytes());
         digest.update(high_index.to_be_bytes());
         digest.update(low_index.to_be_bytes());
         digest.update([0; 3]);
@@ -99,7 +104,7 @@ where
     Hash::OutputSize: Mul<U2, Output: Add<U3, Output: ArraySize>>,
     Sum<Prod<Hash::OutputSize, U2>, U3>: Len<Output: ArraySize>,
     H: ArraySize + NonZero + IsLessOrEqual<U32, Output = True>,
-    O: ArraySize + Add<U1, Output: ArraySize + Mul<H, Output: IsLessOrEqual<U64, Output = True>>>,
+    O: ArraySize + Mul<H, Output: IsLessOrEqual<U64, Output = True>>,
 {
     type Height = H;
     type Order = O;
@@ -111,14 +116,11 @@ where
 
     // RFC 8391, Sections 2.5 and 4.2.4 (OTS address selection).
     fn leaf(&mut self, leaf: u32) {
-        let shift = usize::from(self.layer) * H::USIZE;
-        let mask = ((1u64 << H::USIZE) - 1) << shift;
-        self.index = (self.index & !mask) | (u64::from(leaf) << shift);
+        self.leaf_index = leaf;
     }
 
-    // RFC 8391, Section 4.1.3 (private-key index).
-    fn index(&mut self, index: u64) {
-        self.index = index;
+    fn base_tree_index(&mut self, index: u64) {
+        self.base_tree_index = index;
     }
 
     // RFC 8391, Section 4.1.10, Algorithm 13 (parent reconstruction).
@@ -311,7 +313,12 @@ type XmssMtIndexSize<H, O> = Prod<Quot<Sum<Prod<H, Sum<O, U1>>, U7>, U8>, NotEq<
 impl<Hash: OutputSizeUser, H, O> IndexSize for Rfc<Hash, H, O>
 where
     O: ArraySize + Add<U1> + IsEqual<U0> + IsNotEqual<U0>,
-    H: ArraySize + Mul<Sum<O, U1>, Output: Add<U7, Output: Div<U8, Output: Mul<NotEq<O, U0>>>>>,
+    H: ArraySize
+        + Mul<
+            Sum<O, U1>,
+            Output: IsLessOrEqual<U64, Output = True>
+                        + Add<U7, Output: Div<U8, Output: Mul<NotEq<O, U0>>>>,
+        >,
     U4: Mul<TypeEq<O, U0>, Output: Add<XmssMtIndexSize<H, O>, Output: ArraySize>>,
 {
     type Size = Sum<Prod<U4, TypeEq<O, U0>>, XmssMtIndexSize<H, O>>;
@@ -451,7 +458,7 @@ pub type XmssMtShake_60_12_512 = Rfc<XofFixedWrapper<shake::Shake256, U64>, U5, 
 
 #[cfg(test)]
 mod tests {
-    use super::XmssSha2_10_256;
+    use super::{XmssMtSha2_20_2_256, XmssSha2_10_256};
     use crate::tests::{hex, reference_vector};
 
     #[test]
@@ -543,6 +550,174 @@ mod tests {
             "e1194aaeeb8a0477a64ad7e20d252fa589ba1cd1fde4164942b765a8630f9e3c",
             "1971b58f",
         ));
-        reference_vector::<XmssSha2_10_256>(PUBLIC_KEY, SIGNATURE);
+        reference_vector::<XmssSha2_10_256>(0, PUBLIC_KEY, SIGNATURE);
+    }
+
+    #[test]
+    fn reference_xmssmt() {
+        // The C reference uses the same RFC 8391 WOTS+ expansion as the single-tree vector above.
+        const PUBLIC_KEY: &[u8] = &hex::<64>(concat!(
+            "6fb82279ea8ae1490d7bf09a8f4cb5685f4873f05db070c17f36771dfa1104b2",
+            "2424242424242424242424242424242424242424242424242424242424242424",
+        ));
+        const SIGNATURE: &[u8] = &hex::<4963>(concat!(
+            "000405b8cd10a5fd8ca1576e02357b65945d803d1ad04e097f8e2990cacb55de",
+            "75301533898296c30ed66514874e924ede1dd24e4458795138b003de0d70f07b",
+            "9e91bbbbffd64ac8e2569ec9176d5d46fb5eed74469d93549237ba439b10c876",
+            "a7ab050c53b69f0a9c11bec531fed3f66de44901b8a50d40759f78e6d5a312a9",
+            "e18d685b95867c96ad07db7beeb3c8be4023f0cd84fa3b79a2e67823ea2c97de",
+            "80e4d757ff58a3c9dedf6a9296c107b4b9c53db6542d5b13a6ab475e8102c376",
+            "9819c4ed24b6f5278cbcf3e7be5c92bd14d86f02e2147bef66c535dc7cd4f2ef",
+            "9cbba0c08cf5edde2c3f5e87c536d1367a507b0e2bdbdcb5b4201638aecd91c0",
+            "6c43edb7daa81f2049c8784f6c941eeca7ccece5fdb55722c9c1e79401b781d8",
+            "3b03876302f1eea0ddbe36c4c41cc4f88f01091a79c1fa1ccc30285baaab049c",
+            "23e669124c79056fd350b5aac2c3aab1c91bfc881ed9d0842a88168d2c95991d",
+            "249bec1981d659edae324c19f7f6245709ccc84a9f778e417509dcd385b94430",
+            "fb145aa4aaed5225d685767d98564c4d6d4ea5dac8803f8e7f0018f34f3b87c9",
+            "8ced8536f9c0ee95c3743069dc1ad3c6218969a181f176519f739efd7a4b2c37",
+            "603908b64fb7ea6c2a7b90a2a4382da5ceb28e556cb19a0f8383b21cd94eab79",
+            "dfe923908bce276cab0e23ba59a2086fedf36a0c74281b18c80a5b258ad1e364",
+            "7614d68d1c8fb51a5db5d0c9bee539387019e37cf6d8a7ecb61a68ee0f659df5",
+            "40985894d0f5939df9fe5354b91a26c1a24fbe5cac6275479dd6f554a685d456",
+            "55dcc81ebd6a4f798e4471569a1e822fba39531f3a8d40dfacb046f31761dfec",
+            "c56438f32fffc78b7c8c3d222c928cf9d4de0330075b127ece8182970665de45",
+            "3c045dbc382d71af0518ec7e0812d5d24154b8e1c5831e99a55b092b8ed24aca",
+            "6b6540faf0729889d6965652e5c7471d922e073c2e76145dbab5f639ac8a1213",
+            "16f94998b089594319875211b11e4846b8eb9ab94fafac03da6a2fcd4a5f981b",
+            "57a74bb796ff3d7f96fd859a650869e96f2726c9b03f31d0bc233bdd91db833e",
+            "d8982d575253ffa74e091820448dade33d59ac08d5f0e6badc8e7d4bdd5e09ba",
+            "c64239a858e7c413d10523ff2aebbdbe36607c3c34f318023b252a41a78b5c0e",
+            "5900b9cf05dc25cf8129cd2063348062a89c6d1bad1264f4e21c8f9705e34d46",
+            "d9cc8f6e02f5924eab37c8db994e8781f837d29e1b512e5f916e4239b98dc74e",
+            "d39dd847bcdb47248ce53b74c20402ea81b6b3231dd3c81faa745198134dc443",
+            "834d9ecb270c0075f146bb2c01dfdac45d67ec687023b1b807821d627cc38d56",
+            "a8785d052fcec5c83304df41cafaa522de65cbddf08e235149b974c9e1d3e94d",
+            "2cb594a6ae82f53e6c740b6cc7bec3f4ffc38e3af3f17c8b88344047cd273086",
+            "8bb311b3f6887a45b4a744a469f8c706c4d9da8f1252c4e0743631d16085ede2",
+            "6a83c72d48f263e9603f75e9ba58371d7fc6ac1872a7c3d4186c79840f9364c2",
+            "5269bca32f8102d8254fa6990af72e669d76d55c93e3f2cafe338c7c02580914",
+            "c56b2d54727f34ff75f9a60fa28072704503574e6271162572f31210f53b0e2f",
+            "1416f551eafb4691e96f4a5fc72275a1064239e74fdad46196f910d63677cc3b",
+            "c51f806fedb8869892068d846ceed5003ae713d6a6e6407e7cab6b777156d807",
+            "9ef32b71a682e0cec4f8b529f35abcd599a1ae2a24f03363f11a4f47e7d97aed",
+            "bedcdcf2e98755a188d0570646a24892acab72b72df4a22c9a37194e0673bb5c",
+            "98e87412012697513401471416ba99381e510761e865181d072467d67cc47e34",
+            "77eee56fc598a0e46674c6fddd14d9c46874723785c38cc42bbd7db261566f63",
+            "5ed1da379bc59d1f3b112448c19694cbd80bf44810081a08a849d973ca8326dc",
+            "98ea6ca9300a8add4eab26267d94b5062985e91f1cd8fcbe5dcb4b16a938b4b8",
+            "d005bbf088c0fc14109dd7dddbbb141538a246ef22f8c67e92baf10f860e37f0",
+            "3440c33cac499931b2aff0782ced53aafcdd67279f335e3bed93bf8be7475f34",
+            "70d2419a2bb98924b9b64fcf56cc26e0955451ac72a0d4f9d1fbaf511ef36699",
+            "dccea79432bf397364f590ee219b856d25183a83aa160440f0339ba4776bd9ea",
+            "dafaeb5b77f1176b5f575a63fc86948b60cb7ef46c2a635125cd073acd7c5957",
+            "54e5e0441701e2a1b796252c03b041f60c4d2dad700c3240ff8625d39e8ef44c",
+            "bba63377d23cd50ff9a98da06f74ba8f6b949decfa3d7cec9d83df99f5ed58ef",
+            "766d70023f04d3710c80b67d3576ae50fbf2fee84ecc734e057e392a2ddbdd3c",
+            "f423d644147fc1d0073665ed5b7bbd2d2c04b1ec97b994fbade30e1ada4b65e1",
+            "5d635de5f057319976e82710283613b9bf04c83cba21609add1518327e83289c",
+            "3a7b9ad8e23812ed42154ca14b095fe9f5ada8510b255426fc921590cbf2b2f9",
+            "685f82858c47010d66e966a2a179f3073927260d6897c1c04ad859e77f569e26",
+            "4c7691d6f10a32f216ddadd5e4b7b9499fa7b7221a2574166329921a472ff0b5",
+            "5d587d1351f3691614f0ad20caac4099914d304d4cdd309a70f1cf0c5dc3e94d",
+            "1b564bd7ab7bf3dee2d5233f552c0aab32362630713760fcdb68c7c21d04d2ce",
+            "a9a534474bf392f063a4fe250befba050603f0809626931048b0126fb9f7f853",
+            "28302389264dbf2b3f19ad1da5976acc42d2ec80d3170b2cd35c3617bd6c230c",
+            "ae6382a98b18bc66c463e75527e9e66dc0ca7f07131025d3b3474444eb8c905e",
+            "0199b07637022049a0c3f46471bb0ba8b5c61d54c1233677aa0a4432b0776b9e",
+            "42253508fb23dc50cffcd85784096549ac1e8f0d028960b6c2f410912dc5aaa0",
+            "9df0c663d1ca27e95569c2fbab63ec1f99dae6823d7796440172f275846291b1",
+            "cefd1650107e7bd261953f56e2bc7ed0cead4134243cfa314af2c27d67caec0a",
+            "d74ecc5f52a7fcafeaafe84b2b43a8e785f509c0537674ab078af9d68f1506a7",
+            "d96bb8e8e30bbe2bd25e195e28f88b7af6ce741345b691926e7efb32643c8d02",
+            "1d3918570a550bbed37a10fe2ef7e4314b48bdaaef53b4ec32da2623f776d9a6",
+            "027452c2effcd1a08c10e411d875f7ea022112692cd8b4d1bba5fe46155cea7b",
+            "3d4282bd3eb8d98fc8436d53f6c8a82c514237d810d52f39f61960b012da74d5",
+            "80434db8a2fe5986ced7f55f07f3941006dbd11eca7dda88cb9ebbab4b8382a7",
+            "9217838fee43d85bc9b9e9b98c405323fe744356499c42da6e05a78d231d0624",
+            "40d4a0edb0f3556b9e1411cc0a282f92841d39c2e6b7005b8c7f6fe8ffb714e9",
+            "79aecd60f3ba2bd6cf50f8abcf7cb8f01cd4caf6c0750582ff37af1cc308e858",
+            "702ae0155b3420ba5b73445952d0c7187966dec2d741912780aaac09b9df7351",
+            "23d359ab2eb0991cd819ab61faf1f2d80188636006d46a38f4d8bf465420d01f",
+            "b6b4c6f8d172a6b368e4c59ffe2e1bca6bf5fd52764860a8998c872950d2001a",
+            "380ef7d412d679eadc3fc90a274140a47746f6473ee11ff1cf3c5b355b4dce71",
+            "1a504cbccd347882ff961800d9896988dbeb0a8fda4022616d81814c54a95e40",
+            "4b2aa2a6b8838c4405d4ad831cd5929524877460814fa26963bddd638e6c009e",
+            "b64a196d1dfe63bbab39bb4f28fd9dc81532ba3d836269c771bc73bee2afa30c",
+            "4c872be71745b1df481de470a02508843ac0b8abc2f6bca48154d62177fc86c1",
+            "5c2bb656b2fd7881411629ba1064ecce9efef66f253fd00b56dc2ad086e342b7",
+            "67e19c18801cf371f77dbf7d140fd2434c30a1ce9bbaa2c95af8f1feb062bb73",
+            "0b68a8082f0c9c7075e36cc451bb56beda746752c69407fa4722b10c9df84258",
+            "5e1a75fc443174d6c428f4d415d728fc49fcc8427c7097bdafd3b9abceb3b3a2",
+            "0570dff6f8bf60c6a2d6c89c6736f66c5c66424fee3355a7260b2cf7147e653a",
+            "94114d19c1849946f2072d33aedc57f4d1825cbc8614ec475625ce1e20249032",
+            "6bc3def17ded106cca1ed00368fd8fad602c00454495079e27f722362bd27d66",
+            "f2ac2f158316fcb84ef9df7b38c3b7d18cf909c75f2a7cc5784d2eb246d7c303",
+            "b774b89fd69c487b23fb9507b8ffa5a3496355a1c591b4f611d2757a81421f3d",
+            "3057a455a83e40621c202a8f6e922b655f49a33085c71ac11120b2c075da6863",
+            "36607412bbf0ded3e12da0a6223796c26cf4ae8aceace9bc5788f5c50dab3b39",
+            "c2ed8bd8a0112f1d34d15971041472e984cfd0875806a19408f9117e0c7d6993",
+            "9e18705e6f54acf2e3698a520a4b369730cb393e845bca395e3d709e51a8d2bf",
+            "8d7a6c28d62c89e6ce23f28c3f8e52a59381a6a974c3ad572a4af193cb60b057",
+            "057119a55bf8b7d3f935d183ae814d621fa5b1637e177c824d9ead326ff665fa",
+            "4f6709ab3dc027fbe743fdfc580462aa1cd1fd211bb3a0f6741db6593a4c5eeb",
+            "9fffa51d7707e57d88632dc7cab8c8f520b37d6bfd7b3cf8ee54d7aaa9a29b82",
+            "403e9c9bc0332ab2c05473ef69333992b2669ffc8cec24dc34063c56da78981a",
+            "ca07f3a543f39a39e3a411df0a3a71471526be5af53bd9f4cee958fcdc4fc249",
+            "1ee761d988fcda75dcd41bf98e991ceb73b35cb22ceced070b2003aeb9ad79fb",
+            "7fc145f543ae989f43a61e4a4e670b502ea1310c20b923ffd41e589f544ebd49",
+            "882fc12045234a6fdc62dca083659674cc77241f9894fea76fd458be66885b98",
+            "608327e338dba115a563afff06bbfb32781e12e9e85e4f177dfd805d06b60cb5",
+            "4249e246afe3750fc9ea55cccad18383d024f9ff673421cdc3c07380e56f7c00",
+            "78953d24e2027c9319529101a7fa4d377795bd4b97fc95dbcb5f2a85c3ac0e3b",
+            "383c7b96bde0dde82ceb2dbcc2e1244de54b69d295581615279a0e85a0d737b3",
+            "43eb28f38e21e38d0eeb57fad258d406ad574ad38f9d1273a1e487c243c033fe",
+            "f43ac35a623a71f01af5459d5e7f82a63f729cf5b655984d49b21fed0bf3c1de",
+            "5a05540fbc6625c41b7dbf89d75e88aebb0e1fe64d2dd63a644e20b7fd7bf70c",
+            "854b5e42b1466f84a6dd6b1b6b910dfc6ac9755a3048dde1aa0cec14f0ff5ea2",
+            "50c05b14674f1e3c25b657658c7097f1c40ba5902551068f7c5a5cc7830aa9b6",
+            "e359115c9d68ee1f510f19c1270fd82656e0801da78930dd94b54458f1f5c289",
+            "56398083abc7ccfded4d31df21d06b467e3124fd79fc4240528cd2f9fc60810d",
+            "956eb635d65f873e2c2eeed4bb28b9d719d74e0dd8ccdd2317b00331252210ef",
+            "ef3660b7b0422b26d2455977046721f521a7c4cffe3880c553bb331296669f52",
+            "18316ac32ca59e269c60620421688083192c0cd986b3b7db51b6f794d1376d3d",
+            "76a43c0bd50c40bab1dcca2b9c9139af0f1c49d9eea08095081490a07538342b",
+            "e906c3bc667cb6edeae1f118d33055780d45d04e37e4b888d1606e78fce504bd",
+            "666fcb4c4e295afa34ede9572558e0d28bbf4bf70d3e760c077eb86ead83a11f",
+            "4b8138aade6422b84f37bebe9aa0af193fc4fe7a72862f82b64d2026ddb9b018",
+            "e2c2d740c00576c176117d056e4699275d060014960de3b00faccb508437c830",
+            "ea12188bc7fc4b7c7b5bc2f0435e6149ac59ffacb770bccd1e5ef66e5e22e40a",
+            "6077d245bd7d3a7f9cdb8e2d765d1627595ea22274c57fedc8e23ef37ae59a8b",
+            "5f89bc6bad257e9e75d66ce8a4f847cf718009895c9e314bb999d10c2b8b45c6",
+            "ee561dd720eb13f390caebebad947ca559af78983569582a1e380c20563df896",
+            "35ee3ef2653a6d8ece784ed67a8063e261d2b512739e7b4934a2294923e0bf1a",
+            "c58ae4d69ab1026fb050e791b45f9546b0588cdf2866cc7b16ab99dcc74fe3aa",
+            "a2838bb49d3d58fc68dfda84d7bcc717a49f10702d4b347b0eccc992edb9dcad",
+            "20cd5048ccec2be2c31694bc06a4a5f5a12f3eebe1043f70dd78d23805d190ed",
+            "644745f94a4d0bfba768bd7a00fa1f2114838976402a06f3dc63f20306175004",
+            "cfc518bc8634ba4eb2aac413b1477213471b207d800565bbe1954a58c06d644e",
+            "2c4d56200901416d49e2953e478a36eece186ffde246bf6e3d9aef1f2195f7c5",
+            "737e09725bb62dc7b97907dcdf4ffadc1e86e38ac93a77705f04317df33ac87a",
+            "5b4eefcbd1dd0a778f7936f012c014ae3bb06d5e5943908251bb7e3ff26cb807",
+            "216839151d179510439f401c3e8de1c8d246f891b0a6638f9fe8b1c1cfbe597e",
+            "7cb3571e3e3dc5c27872fb56d5c0923bca9aeb0f685d8fd017c7aa920e40bce4",
+            "0cf0cdd17b4d38e0de7f9fd897eda7cd4a33f7119ecef6a1303614af9a7e0ec1",
+            "eaf75753f83a5098f30d8fe2221c8d7361fd543f8f3e40e6fee316eb6bb48e9d",
+            "c564c5f944663184ec04bf87c732ae8a882f08596c8645e672fb741efb654432",
+            "e68fab3ca13724716bd3fbb99b846f7cb05f7e1e0fabbde72a144ffdb1255499",
+            "991cf14899a491559c893a60eafbdf0f1ca11d13baf4bb620842e30244d71bdb",
+            "c315127cebc70178b11962714c12a22c38f673ddd5e47c64372d87198825c740",
+            "7b1b94f7467641edcca1e41263ef9df8e2bb4493ef69f7d525f9d2a635027225",
+            "e10188e0243af5977bff9ceefd530c455ba82d6e9234c087b14e5c3d9f9a285e",
+            "2b6d86f08a0cbeacf40c3cb486e19f4e1d029d2f9b972680884d6ca6fbfbb4b5",
+            "f130241f4cb0884c91c603fa89a7d282cc04c65f719c4f0b05b6ab16226fed03",
+            "636301325b206df4b2ca4ae667e6a3c1c5a8d691613f7c1eb814ccf2c03ae522",
+            "945364d152fc216d36b29e4fc73dcf0c2a4f16510258e248345feb70d0ec33c8",
+            "0fd8eaf22be77feac3b5c3251463e88a4de7140dd6c2ca59d4093877965c0fb0",
+            "f304c7acede8d890a726e258333513817229745f3ed170e5f6f0792a52f29630",
+            "98dc88de8b12f7adec0618e78cdff59a4a53a838d1f4a452f21a7f86393b4cb6",
+            "64517ce1b973decd5cc2d4df3aeac28f939615c0f62a18cf51e7590d27990f53",
+            "108517",
+        ));
+        reference_vector::<XmssMtSha2_20_2_256>(1029, PUBLIC_KEY, SIGNATURE);
     }
 }

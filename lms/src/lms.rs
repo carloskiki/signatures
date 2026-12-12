@@ -9,13 +9,12 @@ use core::{
     fmt::Debug,
     hash::{Hash, Hasher},
     marker::PhantomData,
-    ops::Mul,
 };
 use digest::{
     Digest,
     array::{Array, ArraySize},
     common::{Generate, InnerIvInit, InnerUser, Iv, IvSizeUser},
-    consts::{U0, U1, U5, U10, U15, U16, U20, U25, U32, U64},
+    consts::{U0, U5, U10, U15, U16, U20, U25, U32},
     typenum::{IsLessOrEqual, NonZero, True, Unsigned},
 };
 pub use hbss::VerifyingKey;
@@ -105,7 +104,6 @@ impl<D: Digest + Clone, H, const W: u8> merkle::Scheme for Lms<D, H, W>
 where
     LmOts<D, W>: winternitz::Scheme<Inner = D>,
     H: ArraySize + NonZero + IsLessOrEqual<U32, Output = True>,
-    U1: Mul<H, Output: IsLessOrEqual<U64, Output = True>>,
 {
     type Height = H;
     type Order = U0;
@@ -116,11 +114,7 @@ where
         self.ots.address = leaf;
     }
 
-    #[allow(clippy::cast_possible_truncation, clippy::as_conversions)]
-    fn index(&mut self, index: u64) {
-        // Height is <= 32, so the index fits in u32.
-        self.ots.address = index as u32;
-    }
+    fn base_tree_index(&mut self, _: u64) {}
 
     #[allow(clippy::integer_division_remainder_used)]
     fn parent(
@@ -542,7 +536,7 @@ impl<S: merkle::Scheme + LmsParameters> MultipartVerifier<Signature<S>> for Veri
             &signature.ots_signature.signature,
             signature.authentication_path.as_slice(),
         ));
-        let root = root_from_signature::<S>(&self.seed, u64::from(index), &digest, signatures);
+        let root = root_from_signature::<S>(&self.seed, 0, index, &digest, signatures);
         (root == self.root).then_some(()).ok_or_else(Error::new)
     }
 }

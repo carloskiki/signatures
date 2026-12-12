@@ -26,21 +26,16 @@ use hbss::{
 };
 use sha2::digest::{
     Digest, OutputSizeUser, XofFixedWrapper,
-    array::{
-        Array, ArraySize,
-        typenum::{Sum, U1, Unsigned},
-    },
+    array::{Array, ArraySize, typenum::Unsigned},
     common::{AlgorithmName, Iv},
     consts::{U24, U32, U64},
 };
-
-pub use hbss::VerifyingKey;
 use signature::{Error, KeypairRef, MultipartVerifier, SignatureEncoding, SignerMut, Verifier};
-
 #[cfg(feature = "rand_core")]
 use signature::{RandomizedMultipartSignerMut, RandomizedSignerMut, rand_core::TryCryptoRng};
-
 use zerocopy::{ByteEq, ByteHash, FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
+
+pub use hbss::VerifyingKey;
 
 macro_rules! impl_algorithm_name {
     ($scheme:ident, $hash:ty, $family:literal) => {
@@ -75,13 +70,73 @@ impl_algorithm_name!(Nist, nist::Sha256_192, "SHA2");
 impl_algorithm_name!(Nist, XofFixedWrapper<shake::Shake256, U32>, "SHAKE256");
 impl_algorithm_name!(Nist, XofFixedWrapper<shake::Shake256, U24>, "SHAKE256");
 
-/// Encoded signature index size for an XMSS scheme.
+/// Index encoding size for an XMSS signature.
 pub trait IndexSize {
     /// Number of bytes in the encoded index.
     type Size: ArraySize;
 }
 
-type LayerCount<S> = Sum<<S as merkle::Scheme>::Order, U1>;
+/// The WOTS+ signature and authentication path for one XMSS tree.
+#[repr(C)]
+#[derive(FromBytes, Immutable, KnownLayout, Unaligned, IntoBytes)]
+pub struct TreeSignature<S: merkle::Scheme> {
+    /// The WOTS+ signature for the selected leaf.
+    pub wots: winternitz::Signature<S>,
+    /// The sibling nodes along the path from the selected leaf to the root.
+    pub authentication_path: Array<Element<S>, S::Height>,
+}
+
+impl<S: merkle::Scheme> Clone for TreeSignature<S> {
+    fn clone(&self) -> Self {
+        Self {
+            wots: self.wots.clone(),
+            authentication_path: self.authentication_path.clone(),
+        }
+    }
+}
+
+impl<S: merkle::Scheme> Copy for TreeSignature<S>
+where
+    winternitz::Signature<S>: Copy,
+    Array<Element<S>, S::Height>: Copy,
+{
+}
+
+impl<S: merkle::Scheme> Debug for TreeSignature<S> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TreeSignature")
+            .field("wots", &self.wots)
+            .field("authentication_path", &self.authentication_path)
+            .finish()
+    }
+}
+
+impl<S: merkle::Scheme> PartialEq for TreeSignature<S> {
+    fn eq(&self, other: &Self) -> bool {
+        self.wots == other.wots && self.authentication_path == other.authentication_path
+    }
+}
+
+impl<S: merkle::Scheme> Eq for TreeSignature<S> {}
+
+impl<S: merkle::Scheme> PartialOrd for TreeSignature<S> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<S: merkle::Scheme> Ord for TreeSignature<S> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (&self.wots, &self.authentication_path).cmp(&(&other.wots, &other.authentication_path))
+    }
+}
+
+impl<S: merkle::Scheme> Hash for TreeSignature<S> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.wots.hash(state);
+        self.authentication_path.hash(state);
+    }
+}
 
 /// XMSS(^MT) signature.
 #[repr(C)]
@@ -91,19 +146,15 @@ pub struct Signature<S: merkle::Scheme + IndexSize> {
     pub index: Array<u8, S::Size>,
     /// The signature randomizer.
     pub randomizer: Element<S>,
-    /// The one-time-signature(s).
-    ///
-    /// The first signs the message, with others signing the root of higher trees for multi-tree
-    /// signatures.
-    pub signature: Array<winternitz::Signature<S>, LayerCount<S>>,
-    /// The authentication path for each one-time-signature.
-    pub authentication_path: Array<Array<Element<S>, S::Height>, LayerCount<S>>,
+    /// The bottom tree's signature over the message digest.
+    pub bottom: TreeSignature<S>,
+    /// Signatures over the preceding tree roots, from the next layer to the top.
+    pub upper: Array<TreeSignature<S>, S::Order>,
 }
 
 impl<S: merkle::Scheme + IndexSize> Signature<S> {
     /// Returns the index of the key that produced this signature.
     pub fn index(&self) -> u64 {
-        // The scheme bounds the total height to 64, so the index fits in a u64.
         let mut index_bytes = [0; 8];
         let start = index_bytes.len() - self.index.len();
         index_bytes[start..].copy_from_slice(&self.index);
@@ -116,8 +167,8 @@ impl<S: merkle::Scheme + IndexSize> Clone for Signature<S> {
         Self {
             index: self.index.clone(),
             randomizer: self.randomizer.clone(),
-            signature: self.signature.clone(),
-            authentication_path: self.authentication_path.clone(),
+            bottom: self.bottom.clone(),
+            upper: self.upper.clone(),
         }
     }
 }
@@ -126,8 +177,8 @@ impl<S: merkle::Scheme + IndexSize> Copy for Signature<S>
 where
     Array<u8, S::Size>: Copy,
     Element<S>: Copy,
-    Array<winternitz::Signature<S>, LayerCount<S>>: Copy,
-    Array<Array<Element<S>, S::Height>, LayerCount<S>>: Copy,
+    TreeSignature<S>: Copy,
+    Array<TreeSignature<S>, S::Order>: Copy,
 {
 }
 
@@ -136,8 +187,8 @@ impl<S: merkle::Scheme + IndexSize> Debug for Signature<S> {
         f.debug_struct("Signature")
             .field("index", &self.index())
             .field("randomizer", &self.randomizer)
-            .field("signature", &self.signature)
-            .field("authentication_path", &self.authentication_path)
+            .field("bottom", &self.bottom)
+            .field("upper", &self.upper)
             .finish()
     }
 }
@@ -214,9 +265,8 @@ pub struct SigningKey<S: merkle::Scheme<Height: CacheCompatible>> {
     #[zeroize(skip)]
     storage: TraversalCache<S>,
     /// The signatures for the upper layers of the tree, used for multi-tree signatures.
-    #[allow(clippy::type_complexity)]
     #[zeroize(skip)]
-    upper_signatures: Array<(winternitz::Signature<S>, Array<Element<S>, S::Height>), S::Order>,
+    upper_signatures: Array<TreeSignature<S>, S::Order>,
 }
 
 impl<S: merkle::Scheme<Height: CacheCompatible>> SigningKey<S> {
@@ -230,25 +280,30 @@ impl<S: merkle::Scheme<Height: CacheCompatible>> SigningKey<S> {
         seed: Iv<S>,
         initial_index: u64,
     ) -> Self {
-        let height = S::Height::U64 * LayerCount::<S>::U64;
+        let height = S::Height::U64 * (S::Order::U64 + 1);
         let index = (u128::from(initial_index) < (1u128 << height)).then_some(initial_index);
         let address = index.unwrap_or_default();
         let mut scheme = S::inner_iv_init(S::Inner::new(), &seed);
-        scheme.index(address);
+        scheme.base_tree_index(address >> S::Height::U32);
         scheme.layer(0);
         let leaf = Self::leaf_at(address, 0);
         let (storage, mut root) = TraversalCache::initialize(&mut scheme, &private_seed, leaf);
-        let mut upper_signatures = Array::<_, S::Order>::default();
-        for (layer, signature) in upper_signatures.iter_mut().enumerate() {
-            let layer = layer + 1;
+        let upper_signatures = Array::from_fn(|layer| {
+            // Order is at most 64 since each tree has nonzero height.
             #[allow(clippy::cast_possible_truncation)]
-            scheme.layer(layer as u8);
+            let layer = (layer + 1) as u8;
+            scheme.layer(layer);
             let leaf = Self::leaf_at(address, layer);
+            scheme.leaf(leaf);
             let wots = scheme.sign(&private_seed, &root);
-            let (parent_root, path) = root_and_path(&mut scheme, &private_seed, leaf);
-            *signature = (wots, path);
+            let (parent_root, authentication_path) =
+                root_and_path(&mut scheme, &private_seed, leaf);
             root = parent_root;
-        }
+            TreeSignature {
+                wots,
+                authentication_path,
+            }
+        });
         Self {
             index,
             private_seed,
@@ -260,10 +315,13 @@ impl<S: merkle::Scheme<Height: CacheCompatible>> SigningKey<S> {
     }
 
     #[allow(clippy::cast_possible_truncation)]
-    fn leaf_at(index: u64, layer: usize) -> u32 {
+    fn leaf_at(index: u64, layer: u8) -> u32 {
         let mask = (1u64 << S::Height::USIZE) - 1;
         // The mask retains at most 32 bits, so the leaf index fits in u32.
-        ((index >> (layer * S::Height::USIZE)) & mask) as u32
+        (index
+            .checked_shr(u32::from(layer) * S::Height::U32)
+            .unwrap_or(0)
+            & mask) as u32
     }
 }
 
@@ -376,13 +434,13 @@ impl<S: merkle::Scheme<Height: CacheCompatible> + IndexSize> SigningKey<S> {
         index: u64,
         randomizer: Element<S>,
     ) -> Result<Signature<S>, Error> {
-        let height = S::Height::U64 * LayerCount::<S>::U64;
+        let height = S::Height::U64 * (S::Order::U64 + 1);
         self.index = index
             .checked_add(1)
             .filter(|next| u128::from(*next) < (1u128 << height));
 
         let mut scheme = S::inner_iv_init(S::Inner::new(), &self.verifying_key.seed);
-        scheme.index(index);
+        scheme.base_tree_index(index >> S::Height::U32);
         scheme.layer(0);
         let leaf = Self::leaf_at(index, 0);
         if leaf == 0 && index != 0 {
@@ -390,45 +448,46 @@ impl<S: merkle::Scheme<Height: CacheCompatible> + IndexSize> SigningKey<S> {
                 TraversalCache::initialize(&mut scheme, &self.private_seed, 0);
             self.storage = storage;
             for (layer, signature) in self.upper_signatures.iter_mut().enumerate() {
-                let layer = layer + 1;
-                scheme.layer(layer as u8);
+                // Order is at most 64 since each tree has nonzero height.
+                let layer = (layer + 1) as u8;
+                scheme.layer(layer);
                 let leaf = Self::leaf_at(index, layer);
+                scheme.leaf(leaf);
                 let wots = scheme.sign(&self.private_seed, &root);
-                let (parent_root, path) = root_and_path(&mut scheme, &self.private_seed, leaf);
-                *signature = (wots, path);
+                let (parent_root, authentication_path) =
+                    root_and_path(&mut scheme, &self.private_seed, leaf);
+                *signature = TreeSignature {
+                    wots,
+                    authentication_path,
+                };
                 root = parent_root;
                 if leaf != 0 {
                     break;
                 }
             }
             // Select the bottom tree for authentication-path generation.
-            scheme.index(index);
             scheme.layer(0);
         }
-        let path = self
+        let authentication_path = self
             .storage
             .authentication_path(&mut scheme, &self.private_seed, leaf)
             .ok_or_else(Error::new)?;
         scheme.leaf(leaf);
         let message = message_digest::<S::Inner>(index, &randomizer, &self.verifying_key.root, msg);
-        let signature = scheme.sign(&self.private_seed, &message);
+        let wots = scheme.sign(&self.private_seed, &message);
         let mut encoded_index = Array::<u8, S::Size>::default();
         let index_bytes = index.to_be_bytes();
         let start = index_bytes.len() - encoded_index.len();
         encoded_index.copy_from_slice(&index_bytes[start..]);
-        let mut result = Signature {
+        Ok(Signature {
             index: encoded_index,
             randomizer,
-            signature: Array::default(),
-            authentication_path: Array::default(),
-        };
-        result.signature[0] = signature;
-        result.authentication_path[0] = path;
-        for (layer, (signature, path)) in self.upper_signatures.iter().enumerate() {
-            result.signature[layer + 1] = signature.clone();
-            result.authentication_path[layer + 1] = path.clone();
-        }
-        Ok(result)
+            bottom: TreeSignature {
+                wots,
+                authentication_path,
+            },
+            upper: self.upper_signatures.clone(),
+        })
     }
 }
 
@@ -485,19 +544,23 @@ impl<S: merkle::Scheme<Height: CacheCompatible> + IndexSize> MultipartVerifier<S
 {
     fn multipart_verify(&self, msg: &[&[u8]], signature: &Signature<S>) -> Result<(), Error> {
         let index = signature.index();
-        let height = S::Height::U64 * LayerCount::<S>::U64;
+        let height = S::Height::U64 * (S::Order::U64 + 1);
         if u128::from(index) >= (1u128 << height) {
             return Err(Error::new());
         }
 
         let message = message_digest::<S::Inner>(index, &signature.randomizer, &self.root, msg);
-        let signatures = signature.signature.iter().zip(
-            signature
-                .authentication_path
-                .iter()
-                .map(|path| path.as_slice()),
-        );
-        let root = root_from_signature::<S>(&self.seed, index, &message, signatures);
+        let signatures = (0..1 + signature.upper.len()).map(|layer| {
+            let tree = if layer == 0 {
+                &signature.bottom
+            } else {
+                &signature.upper[layer - 1]
+            };
+            (&tree.wots, tree.authentication_path.as_slice())
+        });
+        let tree = index >> S::Height::U32;
+        let leaf = SigningKey::<S>::leaf_at(index, 0);
+        let root = root_from_signature::<S>(&self.seed, tree, leaf, &message, signatures);
         (root == self.root).then_some(()).ok_or_else(Error::new)
     }
 }
@@ -516,7 +579,7 @@ mod tests {
     use crate::nist::Sha256_192;
     use sha2::{
         Sha256,
-        digest::consts::{U0, U2, U5},
+        digest::consts::{U0, U1, U2, U5},
     };
 
     fn signing_key<S: merkle::Scheme<Height: CacheCompatible>>(
@@ -533,7 +596,7 @@ mod tests {
 
     fn exhaustion<S: merkle::Scheme<Height: CacheCompatible> + IndexSize>() {
         let mut key = signing_key::<S>(0);
-        let capacity = 1u64 << (S::Height::U32 * LayerCount::<S>::U32);
+        let capacity = 1u64 << (S::Height::U32 * (S::Order::U32 + 1));
         let message = b"test message";
         for index in 0..capacity {
             let signature = key.try_sign(message).expect("sign with remaining leaf");
@@ -556,24 +619,30 @@ mod tests {
     // Complete public keys (root || PUB_SEED) and detached signatures generated and
     // verified with XMSS/xmss-reference commit 171ccbd26f098542a67eb5d2b128281c80bd71a6:
     // https://github.com/XMSS/xmss-reference/tree/171ccbd26f098542a67eb5d2b128281c80bd71a6
-    // Both vectors use index zero and the test seeds: SK_SEED = [0x42; n],
-    // SK_PRF = [0x19; n], and PUB_SEED = [0x24; n]. The reference calls were
-    // xmssmt_core_seed_keypair, xmss_core_sign, and xmss_core_sign_open.
+    // The test seeds are SK_SEED = [0x42; n], SK_PRF = [0x19; n], and PUB_SEED = [0x24; n].
+    // The single-tree vectors use index zero. The multi-tree vectors use index 1029, written
+    // into the C reference's secret key after xmssmt_core_seed_keypair. This selects bottom
+    // tree 1, leaf 5, in both 20/2 parameter sets. The multi-tree vectors were signed and verified
+    // with xmssmt_core_sign and xmssmt_core_sign_open.
     // These are generated reference outputs, not vectors published in the standards.
-    pub(super) fn reference_vector<S>(expected_public_key: &[u8], expected_signature: &[u8])
-    where
+    pub(super) fn reference_vector<S>(
+        initial_index: u64,
+        expected_public_key: &[u8],
+        expected_signature: &[u8],
+    ) where
         S: merkle::Scheme<Height: CacheCompatible> + IndexSize,
         Signature<S>: SignatureEncoding<Repr = Signature<S>> + AsRef<[u8]>,
         for<'a> Signature<S>: TryFrom<&'a [u8], Error = Error>,
     {
         const MESSAGE: &[u8] = b"XMSS reference vector";
 
-        let mut key = signing_key::<S>(0);
+        let mut key = signing_key::<S>(initial_index);
         let n = Element::<S>::default().len();
         assert_eq!(key.verifying_key.root.as_slice(), &expected_public_key[..n]);
         assert_eq!(key.verifying_key.seed.as_slice(), &expected_public_key[n..]);
         let signature =
             Signature::<S>::try_from(expected_signature).expect("decode reference signature");
+        assert_eq!(signature.index(), initial_index);
         key.verifying_key
             .verify(MESSAGE, &signature)
             .expect("verify C reference signature");
