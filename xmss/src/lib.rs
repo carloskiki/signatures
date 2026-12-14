@@ -21,8 +21,9 @@ use core::{
     hash::{Hash, Hasher},
 };
 use hbss::{
+    Element,
     merkle::{self, CacheCompatible, TraversalCache, root_and_path, root_from_signature},
-    winternitz::{self, Element},
+    winternitz,
 };
 use sha2::digest::{
     Digest, OutputSizeUser, XofFixedWrapper,
@@ -289,8 +290,10 @@ impl<S: merkle::Scheme<Height: CacheCompatible>> SigningKey<S> {
         let leaf = Self::leaf_at(address, 0);
         let (storage, mut root) = TraversalCache::initialize(&mut scheme, &private_seed, leaf);
         let upper_signatures = Array::from_fn(|layer| {
-            // Order is at most 64 since each tree has nonzero height.
-            #[allow(clippy::cast_possible_truncation)]
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "The cast never truncates because the layer number is at most Order, which is at most 64."
+            )]
             let layer = (layer + 1) as u8;
             scheme.layer(layer);
             let leaf = Self::leaf_at(address, layer);
@@ -314,10 +317,12 @@ impl<S: merkle::Scheme<Height: CacheCompatible>> SigningKey<S> {
         }
     }
 
-    #[allow(clippy::cast_possible_truncation)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "The cast never truncates because the mask keeps only Height bits and Height is at most 32."
+    )]
     fn leaf_at(index: u64, layer: u8) -> u32 {
         let mask = (1u64 << S::Height::USIZE) - 1;
-        // The mask retains at most 32 bits, so the leaf index fits in u32.
         (index
             .checked_shr(u32::from(layer) * S::Height::U32)
             .unwrap_or(0)
@@ -427,7 +432,10 @@ impl<S: merkle::Scheme<Height: CacheCompatible> + IndexSize> SigningKey<S> {
         self.sign_with_randomizer(msg, index, digest.finalize())
     }
 
-    #[allow(clippy::cast_possible_truncation)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "The cast never truncates because the layer number is at most Order, which is at most 64."
+    )]
     fn sign_with_randomizer(
         &mut self,
         msg: &[&[u8]],
@@ -448,7 +456,6 @@ impl<S: merkle::Scheme<Height: CacheCompatible> + IndexSize> SigningKey<S> {
                 TraversalCache::initialize(&mut scheme, &self.private_seed, 0);
             self.storage = storage;
             for (layer, signature) in self.upper_signatures.iter_mut().enumerate() {
-                // Order is at most 64 since each tree has nonzero height.
                 let layer = (layer + 1) as u8;
                 scheme.layer(layer);
                 let leaf = Self::leaf_at(index, layer);

@@ -6,10 +6,7 @@ use core::{
     marker::PhantomData,
     ops::{Add, Div, Mul},
 };
-use hbss::{
-    merkle,
-    winternitz::{self, Element},
-};
+use hbss::{Element, merkle, winternitz};
 use sha2::digest::{
     Digest, Output, OutputSizeUser, XofFixedWrapper,
     array::{Array, ArraySize},

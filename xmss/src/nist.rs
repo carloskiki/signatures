@@ -6,10 +6,7 @@ use crate::{
     IndexSize,
     rfc::{Rfc, prefix_len},
 };
-use hbss::{
-    TruncateWrapper, merkle,
-    winternitz::{self, Element},
-};
+use hbss::{Element, TruncateWrapper, merkle, winternitz};
 use sha2::{
     Sha256,
     digest::{

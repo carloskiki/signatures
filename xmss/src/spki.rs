@@ -119,8 +119,8 @@ mod tests {
     use super::{AssociatedAlgorithmIdentifier, Spki};
     use crate::{VerifyingKey, nist::XmssMtSha2_20_4_192, rfc::XmssSha2_10_256};
     use hbss::{
+        Element,
         spki::{DecodePublicKey, EncodePublicKey},
-        winternitz::Element,
     };
     use sha2::digest::common::Iv;
 
