@@ -8,14 +8,12 @@
 //! [`lms`]: https://docs.rs/lms-signature/latest/lms_signature/
 //! [`slh-dsa`]: https://docs.rs/slh-dsa/latest/slh_dsa/
 
+use crate::Element;
 use digest::{
-    Digest, Output,
+    Digest,
     array::{Array, ArraySize},
-    common::{InnerIvInit, InnerUser},
+    common::InnerIvInit,
 };
-
-/// A message, key, or chain element of a WOTS scheme.
-pub type Element<S> = Output<<S as InnerUser>::Inner>;
 
 /// Winternitz one time signature.
 pub type Signature<S> = Array<Element<S>, <S as Scheme>::SignatureLength>;

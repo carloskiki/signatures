@@ -31,6 +31,9 @@ pub use spki;
 pub mod merkle;
 pub mod winternitz;
 
+/// A fixed-size hash value produced by a scheme's digest.
+pub type Element<S> = Output<<S as InnerUser>::Inner>;
+
 /// A hash-based signature verifying key.
 #[repr(C)]
 pub struct VerifyingKey<S: InnerUser<Inner: OutputSizeUser> + IvSizeUser> {

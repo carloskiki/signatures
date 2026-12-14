@@ -1,7 +1,12 @@
 //! Merkle scheme and Merkle tree utilities.
 
-// Every `as` conversion is explained.
-#![allow(clippy::as_conversions, clippy::cast_possible_truncation)]
+#![allow(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "These casts never truncate for valid inputs. Height <= 32 keeps leaf indices in u32, \
+              nonzero Height and Height * Order <= 64 keep layer numbers in u8, and cache offsets \
+              fit in usize because they index arrays."
+)]
 
 use core::{
     cmp::{Eq, Ord, Ordering},
@@ -15,7 +20,10 @@ use digest::{
     typenum::*,
 };
 
-use crate::winternitz::{self, Element, Signature};
+use crate::{
+    Element,
+    winternitz::{self, Signature},
+};
 
 /// A Merkle scheme.
 pub trait Scheme: winternitz::Scheme {
@@ -80,10 +88,8 @@ pub fn root_from_signature<'a, S: Scheme>(
     let layer_count = S::Order::USIZE + 1;
     let base_layer = layer_count.saturating_sub(signatures.len());
     let mask = (1u64 << S::Height::USIZE) - 1;
-    let upper_leaves = (0..S::Order::USIZE).map(|layer| {
-        // Each upper leaf is a group of at most 32 bits in the base tree index.
-        ((base_tree_index >> (layer * S::Height::USIZE)) & mask) as u32
-    });
+    let upper_leaves = (0..S::Order::USIZE)
+        .map(|layer| ((base_tree_index >> (layer * S::Height::USIZE)) & mask) as u32);
     let leaves = core::iter::once(bottom_leaf)
         .chain(upper_leaves)
         .skip(base_layer);
@@ -92,14 +98,12 @@ pub fn root_from_signature<'a, S: Scheme>(
         signatures.zip(leaves).enumerate()
     {
         let layer = base_layer + offset;
-        // The layer number is at most 64 since each tree has nonzero height.
         scheme.layer(layer as u8);
         scheme.leaf(index);
         let base_height = S::Height::USIZE.saturating_sub(authentication_path.len());
         node = scheme.verifying_key_from_signature(&node, signature);
 
         for (height, sibling) in authentication_path.iter().enumerate() {
-            // The path fits in a single tree of at most 32 levels.
             let height = (base_height + height) as u8;
             (node, index) = scheme.parent(height, index, &node, sibling);
         }
@@ -120,7 +124,6 @@ fn level_offset(upper_height: usize, height: usize) -> usize {
 }
 
 fn upper_cache_index(upper_height: usize, height: usize, slot: u32) -> usize {
-    // A slot within an upper-cache level is smaller than the usize-indexed cache.
     let slot = slot as usize;
     level_offset(upper_height, height) + slot
 }
@@ -135,7 +138,6 @@ impl<W: Scheme<Height: CacheCompatible>> TraversalCache<W> {
             leaves: Array::default(),
             nodes: Array::default(),
         };
-        // The number of trailing zeros is bounded by usize::BITS.
         let lower_height = cache.leaves.len().trailing_zeros() as usize;
         let upper_height = W::Height::USIZE - lower_height;
         let chunk_size = 1u64 << lower_height;
@@ -156,7 +158,6 @@ impl<W: Scheme<Height: CacheCompatible>> TraversalCache<W> {
                 if (chunk_start..chunk_end).contains(&last_leaf) {
                     let slot = last_leaf - chunk_start;
                     // Each consumed leaf's slot initially holds the largest subtree ending there.
-                    // The height is a count of bits and fits in usize.
                     let slot_height = if slot < consumed {
                         (slot + 1).trailing_zeros() as usize
                     } else {
@@ -165,7 +166,6 @@ impl<W: Scheme<Height: CacheCompatible>> TraversalCache<W> {
                     if height == slot_height
                         && (!has_next_chunk || slot + (1 << height) >= consumed)
                     {
-                        // The slot is within the usize-indexed leaf cache.
                         cache.leaves[slot as usize] = node.clone();
                     }
                 } else if height == 0
@@ -177,7 +177,6 @@ impl<W: Scheme<Height: CacheCompatible>> TraversalCache<W> {
                     // Once the subtree has been used as a left sibling, its slot holds a leaf
                     // from the next chunk.
                     if slot + subtree_size < consumed {
-                        // The slot is within the usize-indexed leaf cache.
                         cache.leaves[slot as usize] = node.clone();
                     }
                 }
@@ -216,14 +215,11 @@ impl<W: Scheme<Height: CacheCompatible>> TraversalCache<W> {
             return None;
         }
         let chunk_size = self.leaves.len();
-        // The number of trailing zeros is bounded by usize::BITS.
         let lower_height = chunk_size.trailing_zeros() as usize;
         let upper_height = W::Height::USIZE - lower_height;
         let chunk = leaf >> lower_height;
         let chunk_start = chunk << lower_height;
-        // The offset is less than chunk_size, which is the length of a usize-indexed array.
         let leaf_index = (leaf - chunk_start) as usize;
-        // The chunk covers a subset of the u32 leaf address space.
         let chunk_last_offset = (chunk_size - 1) as u32;
         let chunk_end = chunk_start | chunk_last_offset;
         // The next chunk starts at a valid leaf only if both the address and tree have room.
@@ -233,12 +229,10 @@ impl<W: Scheme<Height: CacheCompatible>> TraversalCache<W> {
         let mut path = Array::<Element<W>, W::Height>::default();
 
         if leaf_index == 0 && leaf != 0 {
-            // A u32 has at most 32 trailing zeros.
             let changed_height = chunk.trailing_zeros() as usize;
             let mut node = self.leaves[chunk_size - 1].clone();
             let mut node_index = chunk - 1;
             for height in 0..changed_height {
-                // The parent is within a tree of at most 32 levels.
                 let parent_height = (lower_height + height) as u8;
                 let sibling_index = upper_cache_index(upper_height, height, node_index >> 1);
                 (node, node_index) =
@@ -257,7 +251,6 @@ impl<W: Scheme<Height: CacheCompatible>> TraversalCache<W> {
             let mask = 1usize << height;
             path[height] = if leaf_index & mask == 0 {
                 let start = (leaf_index + 1).next_multiple_of(mask);
-                // The right sibling starts within this chunk of u32 leaf addresses.
                 let start_offset = start as u32;
                 subtree_root(
                     scheme,
@@ -287,7 +280,6 @@ impl<W: Scheme<Height: CacheCompatible>> TraversalCache<W> {
                 scheme.parent(height, node_index, &self.leaves[leaf_index], sibling);
             if let Some(next_chunk_start) = next_chunk_start {
                 let slot = leaf_index - mask;
-                // The slot is within a chunk of u32 leaf addresses.
                 let offset = slot as u32;
                 scheme.leaf(next_chunk_start + offset);
                 self.leaves[slot] = scheme.verifying_key(key);
@@ -393,7 +385,6 @@ fn subtree_root_with<W: Scheme>(
 ) -> Element<W> {
     let subtree_height = stack.len();
     for base_index in 0..(1u64 << subtree_height) {
-        // The subtree is at most 32 levels high, so each base index fits in u32.
         let base_index = base_index as u32;
         let mut index = base_index + start;
         let mut node = usize::try_from(base_index)
@@ -466,8 +457,6 @@ cache_sizes! {
 
 #[cfg(test)]
 mod tests {
-    // Allowed for tests
-    #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     use super::*;
     use core::{cell::Cell, marker::PhantomData};
     use digest::{
@@ -594,7 +583,6 @@ mod tests {
         if height == 0 {
             return leaf(index);
         }
-        // The reference traversal only visits levels of the test trees, at most 20.
         let parent_height = (height - 1) as u8;
         parent(
             parent_height,
@@ -605,7 +593,6 @@ mod tests {
     }
 
     fn test_address(index: usize) -> u32 {
-        // The traversal tests use heights up to 20, so all leaf and node indices fit in u32.
         index as u32
     }
 
@@ -620,7 +607,6 @@ mod tests {
         let leaf_count = 1u32 << H::U32;
         let count = 1usize << H::USIZE;
         let chunk_size = cache.leaves.len();
-        // A bit count is at most usize::BITS.
         let lower_height = chunk_size.ilog2() as usize;
         let upper_height = H::USIZE - lower_height;
         assert_eq!(root, reference(H::USIZE, 0));
@@ -649,7 +635,6 @@ mod tests {
             #[allow(clippy::integer_division_remainder_used)]
             let local = index % chunk_size;
             let mut generated = 0;
-            // A bit count is at most usize::BITS.
             let completed = local.trailing_ones() as usize;
             let mut parents = completed;
             for height in 0..lower_height {
@@ -659,7 +644,6 @@ mod tests {
             }
             if local == 0 && index != 0 {
                 generated += 1; // The previous chunk's root slot becomes a leaf.
-                // A bit count is at most usize::BITS.
                 let changed_height = chunk.trailing_zeros() as usize;
                 parents += changed_height;
             }
@@ -699,7 +683,6 @@ mod tests {
                 if slot > local {
                     assert_eq!(cache.leaves[slot], leaf(slot_address));
                 } else {
-                    // A bit count is at most usize::BITS.
                     let height = (slot + 1).trailing_zeros() as usize;
                     if slot + (1 << height) > local {
                         assert_eq!(
