@@ -2,12 +2,13 @@
 
 use core::{
     fmt::Debug,
+    marker::PhantomData,
     ops::{Add, Div, Mul},
 };
 use digest::{
     Digest, Output,
     array::ArraySize,
-    common::{Generate, InnerIvInit, InnerUser, Iv, IvSizeUser},
+    common::{Generate, InnerUser, Iv, IvSizeUser},
     consts::{U1, U2, U4, U8, U12, U16, U30, U255},
     typenum::{Log2, Logarithm2, Prod, Quot, Sum, Unsigned},
 };
@@ -32,14 +33,19 @@ const D_MESG: u16 = 0x8181;
 /// [`LmOtsSha256N32W4`].
 #[derive(Clone, Debug)]
 pub struct LmOts<D, const W: u8> {
-    digest: D,
+    identifier: [u8; 16],
     /// LMS leaf number q.
     pub address: u32,
+    digest: PhantomData<D>,
 }
 
-impl<D: Digest, const W: u8> From<&[u8; 16]> for LmOts<D, W> {
+impl<D, const W: u8> From<&[u8; 16]> for LmOts<D, W> {
     fn from(identifier: &[u8; 16]) -> Self {
-        Self::inner_iv_init(D::new(), identifier.into())
+        Self {
+            identifier: *identifier,
+            address: 0,
+            digest: PhantomData,
+        }
     }
 }
 
@@ -51,29 +57,27 @@ impl<D, const W: u8> IvSizeUser for LmOts<D, W> {
     type IvSize = U16;
 }
 
-impl<D: Digest, const W: u8> InnerIvInit for LmOts<D, W> {
-    fn inner_iv_init(mut digest: D, identifier: &Iv<Self>) -> Self {
-        digest.update(identifier);
-        Self { digest, address: 0 }
-    }
-}
-
-impl<D: Digest + Clone, const W: u8> LmOts<D, W> {
-    pub(super) fn identifier_digest(&self) -> D {
-        self.digest.clone()
-    }
-
-    fn digest_state(&self) -> D {
-        let mut digest = self.identifier_digest();
-        digest.update(self.address.to_be_bytes());
+impl<D: Digest, const W: u8> LmOts<D, W> {
+    /// Starts a digest for I || u32str(index) || u16str(domain).
+    pub(super) fn addressed_digest(&self, index: u32, domain: u16) -> D {
+        let mut address = [0; 22];
+        address[..16].copy_from_slice(&self.identifier);
+        address[16..20].copy_from_slice(&index.to_be_bytes());
+        address[20..].copy_from_slice(&domain.to_be_bytes());
+        let mut digest = D::new();
+        digest.update(address);
         digest
     }
 
     /// Hashes one chain step, or expands a secret element when `hash_index = 255`.
     fn digest(&self, chain_index: u16, hash_index: u8, value: &Output<D>) -> Output<D> {
-        let mut digest = self.digest_state();
-        digest.update(chain_index.to_be_bytes());
-        digest.update([hash_index]);
+        let mut address = [0; 23];
+        address[..16].copy_from_slice(&self.identifier);
+        address[16..20].copy_from_slice(&self.address.to_be_bytes());
+        address[20..22].copy_from_slice(&chain_index.to_be_bytes());
+        address[22] = hash_index;
+        let mut digest = D::new();
+        digest.update(address);
         digest.update(value);
         digest.finalize()
     }
@@ -99,7 +103,7 @@ pub(crate) fn message_digest<D: Digest>(
 
 macro_rules! impl_scheme {
     ($width:ty, $digits_per_byte:ty, $checksum_factor:ty) => {
-        impl<D: Digest + Clone> winternitz::Scheme for LmOts<D, { <$width>::U8 }>
+        impl<D: Digest> winternitz::Scheme for LmOts<D, { <$width>::U8 }>
         where
             D::OutputSize: Mul<$digits_per_byte>
                 + Mul<$checksum_factor, Output: Logarithm2<Output: Div<$width>>>,
@@ -119,6 +123,10 @@ macro_rules! impl_scheme {
                 U1,
             >;
 
+            fn from_seed(identifier: &Iv<Self>) -> Self {
+                Self::from(identifier.as_ref())
+            }
+
             fn chain(
                 &self,
                 chain_index: u16,
@@ -136,8 +144,7 @@ macro_rules! impl_scheme {
             }
 
             fn compress(&self, elements: impl IntoIterator<Item = Element<Self>>) -> Element<Self> {
-                let mut digest = self.digest_state();
-                digest.update(D_PBLC.to_be_bytes());
+                let mut digest = self.addressed_digest(self.address, D_PBLC);
                 for element in elements {
                     digest.update(element);
                 }
@@ -313,7 +320,7 @@ impl<S: winternitz::Scheme> SigningKey<S> {
     /// Creates a key from a uniformly random secret seed and public identifier.
     pub fn new(priavte_key: Element<S>, public_seed: impl Into<Iv<S>>) -> Self {
         let public_seed = public_seed.into();
-        let scheme = S::inner_iv_init(S::Inner::new(), &public_seed);
+        let scheme = S::from_seed(&public_seed);
         let root = scheme.verifying_key(&priavte_key);
         Self {
             priavte_key,
@@ -350,7 +357,7 @@ impl<S: winternitz::Scheme + TypeCode> SigningKey<S> {
         if let Err(error) = rng.try_fill_bytes(&mut randomizer) {
             return Err((error, self));
         }
-        let scheme = S::inner_iv_init(S::Inner::new(), &self.verifying_key.seed);
+        let scheme = S::from_seed(&self.verifying_key.seed);
         let digest =
             message_digest::<S::Inner>(&self.verifying_key.seed, 0, &randomizer, &[message]);
         let signature = scheme.sign(&self.priavte_key, &digest);
@@ -367,7 +374,7 @@ impl<S: winternitz::Scheme + TypeCode> MultipartVerifier<Signature<S>> for Verif
         if signature.typecode.get() != S::TYPECODE {
             return Err(Error::new());
         }
-        let scheme = S::inner_iv_init(S::Inner::new(), &self.seed);
+        let scheme = S::from_seed(&self.seed);
         let digest = message_digest::<S::Inner>(&self.seed, 0, &signature.randomizer, msg);
         if scheme.verifying_key_from_signature(&digest, &signature.signature) != self.root {
             return Err(Error::new());
@@ -387,7 +394,7 @@ mod tests {
     use self::helpers::{SignatureVector, check, patterned_bytes};
     use super::{LmOts, message_digest};
     use crate::test_support::bytes_from_hex;
-    use digest::{Digest, common::InnerIvInit, consts::U16, typenum::Unsigned};
+    use digest::{consts::U16, typenum::Unsigned};
     use hbss::{
         Element,
         winternitz::{self, Scheme as _},
@@ -558,8 +565,7 @@ mod tests {
     #[test]
     fn sha256_w1() {
         for vector in &SHA256_W1 {
-            let mut scheme =
-                LmOts::<Sha256, 1>::inner_iv_init(Sha256::new(), (&vector.identifier).into());
+            let mut scheme = LmOts::<Sha256, 1>::from_seed((&vector.identifier).into());
             scheme.address = vector.address;
             test_vector(scheme, vector);
         }
@@ -568,8 +574,7 @@ mod tests {
     #[test]
     fn sha256_w2() {
         for vector in &SHA256_W2 {
-            let mut scheme =
-                LmOts::<Sha256, 2>::inner_iv_init(Sha256::new(), (&vector.identifier).into());
+            let mut scheme = LmOts::<Sha256, 2>::from_seed((&vector.identifier).into());
             scheme.address = vector.address;
             test_vector(scheme, vector);
         }
@@ -578,8 +583,7 @@ mod tests {
     #[test]
     fn sha256_w4() {
         for vector in &SHA256_W4 {
-            let mut scheme =
-                LmOts::<Sha256, 4>::inner_iv_init(Sha256::new(), (&vector.identifier).into());
+            let mut scheme = LmOts::<Sha256, 4>::from_seed((&vector.identifier).into());
             scheme.address = vector.address;
             test_vector(scheme, vector);
         }
@@ -588,8 +592,7 @@ mod tests {
     #[test]
     fn sha256_w8() {
         for vector in &SHA256_W8 {
-            let mut scheme =
-                LmOts::<Sha256, 8>::inner_iv_init(Sha256::new(), (&vector.identifier).into());
+            let mut scheme = LmOts::<Sha256, 8>::from_seed((&vector.identifier).into());
             scheme.address = vector.address;
             test_vector(scheme, vector);
         }
@@ -653,8 +656,7 @@ mod tests {
         scheme.address ^= 1;
         let mut changed_identifier = vector.identifier;
         changed_identifier[0] ^= 1;
-        let mut changed_scheme =
-            LmOts::<Sha256, W>::inner_iv_init(Sha256::new(), (&changed_identifier).into());
+        let mut changed_scheme = LmOts::<Sha256, W>::from_seed((&changed_identifier).into());
         changed_scheme.address = scheme.address;
         assert_ne!(
             changed_scheme.verifying_key_from_signature(&message, &signature),
@@ -668,10 +670,12 @@ mod tests {
         use crate::test_support::bytes_from_hex;
         use digest::{
             Digest, Output,
-            common::InnerIvInit,
             consts::{U16, U24},
         };
-        use hbss::{TruncateWrapper, winternitz};
+        use hbss::{
+            TruncateWrapper,
+            winternitz::{self, Scheme as _},
+        };
 
         // Reference values generated independently with Python hashlib, including
         // checksum digit extraction from the left-aligned two-byte checksum.
@@ -685,7 +689,7 @@ mod tests {
             Output<D>: From<[u8; N]>,
         {
             let identifier = patterned_bytes(1, 0);
-            let mut scheme = LmOts::<D, W>::inner_iv_init(D::new(), (&identifier).into());
+            let mut scheme = LmOts::<D, W>::from_seed((&identifier).into());
             scheme.address = 0x01234567;
             let message = message_digest::<D>(
                 &identifier,

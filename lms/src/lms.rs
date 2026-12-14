@@ -13,7 +13,7 @@ use core::{
 use digest::{
     Digest,
     array::{Array, ArraySize},
-    common::{Generate, InnerIvInit, InnerUser, Iv, IvSizeUser},
+    common::{Generate, InnerUser, Iv, IvSizeUser},
     consts::{U0, U5, U10, U15, U16, U20, U25, U32},
     typenum::{IsLessOrEqual, NonZero, True, Unsigned},
 };
@@ -47,9 +47,13 @@ pub struct Lms<D, H, const W: u8> {
     height: PhantomData<H>,
 }
 
-impl<D: Digest, H: Unsigned, const W: u8> From<&[u8; 16]> for Lms<D, H, W> {
+impl<D, H: Unsigned, const W: u8> From<&[u8; 16]> for Lms<D, H, W> {
     fn from(identifier: &[u8; 16]) -> Self {
-        Self::inner_iv_init(D::new(), identifier.into())
+        const { assert!(H::USIZE < 32, "LMS node addresses must fit in u32") };
+        Self {
+            ots: LmOts::from(identifier),
+            height: PhantomData,
+        }
     }
 }
 
@@ -61,22 +65,16 @@ impl<D, H, const W: u8> IvSizeUser for Lms<D, H, W> {
     type IvSize = U16;
 }
 
-impl<D: Digest, H: Unsigned, const W: u8> InnerIvInit for Lms<D, H, W> {
-    fn inner_iv_init(digest: D, identifier: &Iv<Self>) -> Self {
-        const { assert!(H::USIZE < 32, "LMS node addresses must fit in u32") };
-        Self {
-            ots: LmOts::inner_iv_init(digest, identifier),
-            height: PhantomData,
-        }
-    }
-}
-
-impl<D: Digest + Clone, H: Unsigned, const W: u8> winternitz::Scheme for Lms<D, H, W>
+impl<D: Digest, H: Unsigned, const W: u8> winternitz::Scheme for Lms<D, H, W>
 where
     LmOts<D, W>: winternitz::Scheme<Inner = D>,
 {
     type SignatureLength = <LmOts<D, W> as winternitz::Scheme>::SignatureLength;
     const W: u8 = W;
+
+    fn from_seed(identifier: &Iv<Self>) -> Self {
+        Self::from(identifier.as_ref())
+    }
 
     fn chain(&self, chain_index: u16, hash_index: u8, element: &Element<Self>) -> Element<Self> {
         self.ots.chain(chain_index, hash_index, element)
@@ -89,9 +87,8 @@ where
     fn compress(&self, elements: impl IntoIterator<Item = Element<Self>>) -> Element<Self> {
         // RFC 8554, Section 5.3: hash the LM-OTS public key into an LMS leaf.
         let key = self.ots.compress(elements);
-        let mut digest = self.ots.identifier_digest();
-        digest.update(((1u32 << H::U32) + self.ots.address).to_be_bytes());
-        digest.update(D_LEAF.to_be_bytes());
+        let address = (1u32 << H::U32) + self.ots.address;
+        let mut digest = self.ots.addressed_digest(address, D_LEAF);
         digest.update(key);
         digest.finalize()
     }
@@ -101,7 +98,7 @@ where
     }
 }
 
-impl<D: Digest + Clone, H, const W: u8> merkle::Scheme for Lms<D, H, W>
+impl<D: Digest, H, const W: u8> merkle::Scheme for Lms<D, H, W>
 where
     LmOts<D, W>: winternitz::Scheme<Inner = D>,
     H: ArraySize + NonZero + IsLessOrEqual<U32, Output = True>,
@@ -129,9 +126,7 @@ where
         // numbers nodes from the root (1), with leaves starting at 2^h.
         let parent = index / 2;
         let address = (1u32 << (H::U32 - u32::from(height) - 1)) + parent;
-        let mut digest = self.ots.identifier_digest();
-        digest.update(address.to_be_bytes());
-        digest.update(D_INTR.to_be_bytes());
+        let mut digest = self.ots.addressed_digest(address, D_INTR);
         let (left, right) = if index % 2 == 0 {
             (node, sibling)
         } else {
@@ -349,7 +344,7 @@ impl<S: merkle::Scheme<Height: CacheCompatible>> SigningKey<S> {
     /// tree's capacity produces an exhausted key.
     pub fn new(private_seed: Element<S>, seed: impl Into<Iv<S>>, initial_index: u32) -> Self {
         let seed = seed.into();
-        let mut scheme = S::inner_iv_init(S::Inner::new(), &seed);
+        let mut scheme = S::from_seed(&seed);
         scheme.layer(0);
         let (storage, root) = TraversalCache::initialize(&mut scheme, &private_seed, initial_index);
         Self {
@@ -475,7 +470,7 @@ impl<S: merkle::Scheme<Height: CacheCompatible> + LmsParameters>
             .map_err(|_| Error::new())?;
 
         // Consume the one-time key before performing any signing operations.
-        let mut scheme = S::inner_iv_init(S::Inner::new(), &self.verifying_key.seed);
+        let mut scheme = S::from_seed(&self.verifying_key.seed);
         scheme.layer(0);
         let authentication_path = self
             .storage

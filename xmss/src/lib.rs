@@ -284,7 +284,7 @@ impl<S: merkle::Scheme<Height: CacheCompatible>> SigningKey<S> {
         let height = S::Height::U64 * (S::Order::U64 + 1);
         let index = (u128::from(initial_index) < (1u128 << height)).then_some(initial_index);
         let address = index.unwrap_or_default();
-        let mut scheme = S::inner_iv_init(S::Inner::new(), &seed);
+        let mut scheme = S::from_seed(&seed);
         scheme.base_tree_index(address >> S::Height::U32);
         scheme.layer(0);
         let leaf = Self::leaf_at(address, 0);
@@ -447,7 +447,7 @@ impl<S: merkle::Scheme<Height: CacheCompatible> + IndexSize> SigningKey<S> {
             .checked_add(1)
             .filter(|next| u128::from(*next) < (1u128 << height));
 
-        let mut scheme = S::inner_iv_init(S::Inner::new(), &self.verifying_key.seed);
+        let mut scheme = S::from_seed(&self.verifying_key.seed);
         scheme.base_tree_index(index >> S::Height::U32);
         scheme.layer(0);
         let leaf = Self::leaf_at(index, 0);

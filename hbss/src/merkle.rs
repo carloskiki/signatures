@@ -14,7 +14,6 @@ use core::{
     ops::Mul,
 };
 use digest::{
-    Digest,
     array::{Array, ArraySize},
     common::Iv,
     typenum::*,
@@ -83,7 +82,7 @@ pub fn root_from_signature<'a, S: Scheme>(
     node: &Element<S>,
     signatures: impl ExactSizeIterator<Item = (&'a Signature<S>, &'a [Element<S>])>,
 ) -> Element<S> {
-    let mut scheme = S::inner_iv_init(S::Inner::new(), seed);
+    let mut scheme = S::from_seed(seed);
     scheme.base_tree_index(base_tree_index);
     let layer_count = S::Order::USIZE + 1;
     let base_layer = layer_count.saturating_sub(signatures.len());
@@ -458,10 +457,11 @@ cache_sizes! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::winternitz::Scheme as _;
     use core::{cell::Cell, marker::PhantomData};
     use digest::{
         FixedOutput, HashMarker, Output, OutputSizeUser, Update,
-        common::{InnerIvInit, InnerUser, IvSizeUser},
+        common::{InnerUser, IvSizeUser},
         consts::U0,
     };
 
@@ -503,8 +503,11 @@ mod tests {
         type IvSize = U0;
     }
 
-    impl<H> InnerIvInit for TestScheme<H> {
-        fn inner_iv_init(_: TestDigest, _: &Iv<Self>) -> Self {
+    impl<H> winternitz::Scheme for TestScheme<H> {
+        type SignatureLength = U1;
+        const W: u8 = 1;
+
+        fn from_seed(_: &Iv<Self>) -> Self {
             Self {
                 index: 0,
                 leaf_selections: 0,
@@ -513,12 +516,6 @@ mod tests {
                 height: PhantomData,
             }
         }
-    }
-
-    impl<H> winternitz::Scheme for TestScheme<H> {
-        type SignatureLength = U1;
-        const W: u8 = 1;
-
         fn chain(&self, _: u16, _: u8, _: &Node) -> Node {
             unreachable!()
         }
@@ -601,7 +598,7 @@ mod tests {
         H: CacheCompatible + NonZero + IsLessOrEqual<U32, Output = True>,
         U1: Mul<H, Output: IsLessOrEqual<U64, Output = True>>,
     {
-        let mut scheme = TestScheme::<H>::inner_iv_init(TestDigest, &[].into());
+        let mut scheme = TestScheme::<H>::from_seed(&[].into());
         let key = Node::default();
         let (mut cache, root) = TraversalCache::initialize(&mut scheme, &key, 0);
         let leaf_count = 1u32 << H::U32;
@@ -732,7 +729,7 @@ mod tests {
 
     #[test]
     fn root_and_path_leaves_last_used_address() {
-        let mut scheme = TestScheme::<U5>::inner_iv_init(TestDigest, &[].into());
+        let mut scheme = TestScheme::<U5>::from_seed(&[].into());
         let (root, path) = root_and_path(&mut scheme, &Node::default(), 7);
         assert_eq!(root, reference(5, 0));
         for (height, sibling) in path.iter().enumerate() {
@@ -759,12 +756,12 @@ mod tests {
         H: CacheCompatible + NonZero + IsLessOrEqual<U32, Output = True>,
         U1: Mul<H, Output: IsLessOrEqual<U64, Output = True>>,
     {
-        let mut sequential = TestScheme::<H>::inner_iv_init(TestDigest, &[].into());
+        let mut sequential = TestScheme::<H>::from_seed(&[].into());
         let key = Node::default();
         let (mut cache, root) = TraversalCache::initialize(&mut sequential, &key, 0);
         let leaf_count = 1u32 << H::U32;
         for leaf in 0..leaf_count {
-            let mut direct = TestScheme::<H>::inner_iv_init(TestDigest, &[].into());
+            let mut direct = TestScheme::<H>::from_seed(&[].into());
             let (mut initialized, initialized_root) =
                 TraversalCache::initialize(&mut direct, &key, leaf);
             assert_eq!(initialized_root, root);
@@ -780,7 +777,7 @@ mod tests {
         }
 
         for leaf in [leaf_count, u32::MAX] {
-            let mut direct = TestScheme::<H>::inner_iv_init(TestDigest, &[].into());
+            let mut direct = TestScheme::<H>::from_seed(&[].into());
             let (mut initialized, initialized_root) =
                 TraversalCache::initialize(&mut direct, &key, leaf);
             assert_eq!(initialized_root, root);

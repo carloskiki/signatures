@@ -11,7 +11,7 @@ use sha2::{
     Sha256,
     digest::{
         Digest, Output, OutputSizeUser, XofFixedWrapper,
-        common::{InnerIvInit, InnerUser, Iv, IvSizeUser},
+        common::{InnerUser, Iv, IvSizeUser},
         consts::{U0, U1, U2, U3, U5, U7, U10, U11, U16, U20, U24, U32},
         typenum::Unsigned,
     },
@@ -32,7 +32,7 @@ pub struct Nist<Hash: OutputSizeUser, H, O>(
 
 impl<Hash: Digest, H, O> From<&Output<Hash>> for Nist<Hash, H, O> {
     fn from(seed: &Output<Hash>) -> Self {
-        Self::inner_iv_init(Hash::new(), seed)
+        Self(Rfc::from(seed), seed.clone())
     }
 }
 
@@ -44,18 +44,16 @@ impl<Hash: OutputSizeUser, H, O> IvSizeUser for Nist<Hash, H, O> {
     type IvSize = Hash::OutputSize;
 }
 
-impl<Hash: Digest, H, O> InnerIvInit for Nist<Hash, H, O> {
-    fn inner_iv_init(digest: Hash, seed: &Iv<Self>) -> Self {
-        Self(Rfc::inner_iv_init(digest, seed), seed.clone())
-    }
-}
-
 impl<Hash: Digest + Clone, H: Unsigned, O> winternitz::Scheme for Nist<Hash, H, O>
 where
     Rfc<Hash, H, O>: winternitz::Scheme<Inner = Hash>,
 {
     const W: u8 = <Rfc<Hash, H, O> as winternitz::Scheme>::W;
     type SignatureLength = <Rfc<Hash, H, O> as winternitz::Scheme>::SignatureLength;
+
+    fn from_seed(seed: &Iv<Self>) -> Self {
+        Self::from(seed)
+    }
 
     fn chain(&self, chain_index: u16, hash_index: u8, element: &Element<Self>) -> Element<Self> {
         self.0.chain(chain_index, hash_index, element)

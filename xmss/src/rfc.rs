@@ -10,7 +10,7 @@ use hbss::{Element, merkle, winternitz};
 use sha2::digest::{
     Digest, Output, OutputSizeUser, XofFixedWrapper,
     array::{Array, ArraySize},
-    common::{InnerIvInit, InnerUser, Iv, IvSizeUser},
+    common::{InnerUser, Iv, IvSizeUser},
     const_oid::{AssociatedOid, ObjectIdentifier},
     consts::{U0, U1, U2, U3, U4, U5, U7, U8, U10, U11, U16, U20, U32, U64},
     typenum::{
@@ -40,12 +40,6 @@ pub(crate) const fn prefix_len(output_len: usize) -> usize {
     if output_len == 24 { 4 } else { output_len }
 }
 
-impl<Hash: Digest, H, O> From<&Output<Hash>> for Rfc<Hash, H, O> {
-    fn from(seed: &Output<Hash>) -> Self {
-        Self::inner_iv_init(Hash::new(), seed)
-    }
-}
-
 impl<Hash: OutputSizeUser, H, O> InnerUser for Rfc<Hash, H, O> {
     type Inner = Hash;
 }
@@ -54,9 +48,10 @@ impl<Hash: OutputSizeUser, H, O> IvSizeUser for Rfc<Hash, H, O> {
     type IvSize = Hash::OutputSize;
 }
 
-impl<Hash: Digest, H, O> InnerIvInit for Rfc<Hash, H, O> {
+impl<Hash: Digest, H, O> From<&Output<Hash>> for Rfc<Hash, H, O> {
     // RFC 8391, Section 5.1 (PRF initialization).
-    fn inner_iv_init(mut digest: Hash, seed: &Iv<Self>) -> Self {
+    fn from(seed: &Output<Hash>) -> Self {
+        let mut digest = Hash::new();
         let mut prefix = Output::<Hash>::default();
         prefix[Hash::OutputSize::USIZE - 1] = 3;
         digest.update(&prefix[Hash::OutputSize::USIZE - prefix_len(Hash::OutputSize::USIZE)..]);
@@ -197,6 +192,10 @@ where
 {
     const W: u8 = 4;
     type SignatureLength = Sum<Prod<Hash::OutputSize, U2>, U3>;
+
+    fn from_seed(seed: &Iv<Self>) -> Self {
+        Self::from(seed)
+    }
 
     // RFC 8391, Section 3.1.2, Algorithm 2 (single chain step).
     fn chain(&self, chain_index: u16, hash_index: u8, element: &Element<Self>) -> Element<Self> {

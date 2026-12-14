@@ -6,7 +6,6 @@ use crate::{
 };
 use core::{fmt, marker::PhantomData};
 use digest::{
-    Digest,
     common::{InnerUser, Iv, IvSizeUser},
     typenum::Unsigned,
 };
@@ -337,7 +336,7 @@ impl<S: merkle::Scheme + LmsParameters> UpperSigningKey<S> {
         rng.try_fill_bytes(&mut randomizer)
             .map_err(|_| Error::new())?;
         let index = self.next_leaf;
-        let mut scheme = S::inner_iv_init(S::Inner::new(), &self.identifier);
+        let mut scheme = S::from_seed(&self.identifier);
         scheme.layer(0);
         let (root, path) = root_and_path(&mut scheme, &self.private_seed, index);
         self.next_leaf += 1;

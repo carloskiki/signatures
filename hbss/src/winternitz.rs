@@ -12,19 +12,22 @@ use crate::Element;
 use digest::{
     Digest,
     array::{Array, ArraySize},
-    common::InnerIvInit,
+    common::{InnerUser, Iv, IvSizeUser},
 };
 
 /// Winternitz one time signature.
 pub type Signature<S> = Array<Element<S>, <S as Scheme>::SignatureLength>;
 
-/// A WOTS scheme initialized with a digest and its public seed.
-pub trait Scheme: InnerIvInit<Inner: Digest> {
+/// A WOTS scheme with an associated digest, initialized from a public seed.
+pub trait Scheme: InnerUser<Inner: Digest> + IvSizeUser + Sized {
     /// The number of bits in a message digit (1, 2, 4, or 8).
     const W: u8;
 
     /// The number of chain elements in a signature, at most 65,536.
     type SignatureLength: ArraySize;
+
+    /// Initialize the scheme from its public seed or identifier.
+    fn from_seed(seed: &Iv<Self>) -> Self;
 
     /// The chain function of the WOTS scheme. It takes a chain index, a hash index, and an input
     /// element, and returns the output of the chain function.
@@ -96,7 +99,7 @@ pub fn encode<const W: u8>(message: &[u8]) -> impl Iterator<Item = u8> {
 }
 
 /// Encodes the message digits, followed by the requested number of checksum digits.
-/// 
+///
 /// The checksum is accumulated as each message digit is yielded and must fit in `u32`.
 /// Its digits are emitted most significant first, with leading zeros as needed.
 /// If the count is too small, only the least significant digits are emitted.
