@@ -24,7 +24,7 @@ rand_core = ["dep:common", "signature/rand_core"]
 common = { package = "crypto-common", version = "0.2", features = ["rand_core"], optional = true }
 hbss = { path = "../hbss" }
 hybrid-array = { version = "0.4", features = ["zerocopy"] }
-sha2 = { version = "0.11", features = ["zeroize", "oid"] }
+sha2 = { version = "0.11", features = ["oid"] }
 shake = "0.1"
 signature = "3"
 zerocopy = { version = "0.8.63", features = ["derive"] }
