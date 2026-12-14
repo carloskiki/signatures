@@ -19,8 +19,9 @@ use digest::{
 };
 pub use hbss::VerifyingKey;
 use hbss::{
+    Element,
     merkle::{self, CacheCompatible, TraversalCache, root_from_signature},
-    winternitz::{self, Element},
+    winternitz,
 };
 use signature::{
     Error, KeypairRef, MultipartVerifier, RandomizedMultipartSignerMut, RandomizedSignerMut,

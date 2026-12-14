@@ -11,9 +11,8 @@ use digest::{
     typenum::Unsigned,
 };
 use hbss::{
-    VerifyingKey,
+    Element, VerifyingKey,
     merkle::{self, CacheCompatible, root_and_path},
-    winternitz::Element,
 };
 use signature::{
     Error, MultipartVerifier, RandomizedMultipartSignerMut, RandomizedSignerMut, Verifier,

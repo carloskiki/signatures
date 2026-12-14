@@ -12,7 +12,7 @@ use digest::{
     typenum::{Log2, Logarithm2, Prod, Quot, Sum, Unsigned},
 };
 pub use hbss::VerifyingKey;
-use hbss::winternitz::{self, Element};
+use hbss::{Element, winternitz};
 use signature::{Error, MultipartVerifier, SignatureEncoding, Verifier, rand_core::TryCryptoRng};
 use zerocopy::{
     ByteEq, ByteHash, FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned, big_endian,
@@ -388,7 +388,10 @@ mod tests {
     use super::{LmOts, message_digest};
     use crate::test_support::bytes_from_hex;
     use digest::{Digest, common::InnerIvInit, consts::U16, typenum::Unsigned};
-    use hbss::winternitz::{self, Element, Scheme as _};
+    use hbss::{
+        Element,
+        winternitz::{self, Scheme as _},
+    };
     use sha2::Sha256;
 
     use std::vec::Vec;
@@ -770,7 +773,10 @@ mod tests {
     mod helpers {
         use crate::test_support::bytes_from_hex;
         use digest::{Digest, typenum::Unsigned};
-        use hbss::winternitz::{self, Element, Signature};
+        use hbss::{
+            Element,
+            winternitz::{self, Signature},
+        };
         use std::{format, string::String, vec::Vec};
 
         pub(crate) struct SignatureVector<const N: usize> {
