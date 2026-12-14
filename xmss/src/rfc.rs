@@ -79,22 +79,38 @@ impl<Hash: Digest + Clone, H: Unsigned, O> Rfc<Hash, H, O> {
             .unwrap_or(0)
     }
 
-    // RFC 8391, Sections 2.5 and 5.1 (addressed PRF).
-    fn prf(&self, kind: u8, high_index: u32, low_index: u32, bit_mask: u8) -> Output<Hash> {
-        let mut digest = self.digest.clone();
-        digest.update(u32::from(self.layer).to_be_bytes());
-        digest.update(self.tree_index().to_be_bytes());
-        digest.update([0; 3]);
-        digest.update([kind]);
+    #[inline]
+    fn prf_address(&self, kind: u8, high_index: u32, low_index: u32) -> [u8; 32] {
+        let mut address = [0; 32];
+        address[..4].copy_from_slice(&u32::from(self.layer).to_be_bytes());
+        address[4..12].copy_from_slice(&self.tree_index().to_be_bytes());
+        address[15] = kind;
         // Hash tree addresses have a zero padding word instead of a leaf address.
-        digest.update(if kind == 2 { 0 } else { self.leaf_index }.to_be_bytes());
-        digest.update(high_index.to_be_bytes());
-        digest.update(low_index.to_be_bytes());
-        digest.update([0; 3]);
-        digest.update([bit_mask]);
-        digest.finalize()
+        let leaf = if kind == 2 { 0 } else { self.leaf_index };
+        address[16..20].copy_from_slice(&leaf.to_be_bytes());
+        address[20..24].copy_from_slice(&high_index.to_be_bytes());
+        address[24..28].copy_from_slice(&low_index.to_be_bytes());
+        address
     }
-    
+
+    // RFC 8391, Sections 2.5 and 5.1 (addressed PRF).
+    #[inline]
+    fn prf_outputs<const N: usize>(
+        &self,
+        kind: u8,
+        high_index: u32,
+        low_index: u32,
+        masks: [u8; N],
+    ) -> [Output<Hash>; N] {
+        let mut address = self.prf_address(kind, high_index, low_index);
+        masks.map(|mask| {
+            address[31] = mask;
+            let mut digest = self.digest.clone();
+            digest.update(address);
+            digest.finalize()
+        })
+    }
+
     // RFC 8391, Section 4.1.4, Algorithm 7 (RAND_HASH).
     // Uses L-tree (kind 1) and hash tree (kind 2) addresses.
     fn rand_hash(
@@ -105,9 +121,7 @@ impl<Hash: Digest + Clone, H: Unsigned, O> Rfc<Hash, H, O> {
         left: &Output<Hash>,
         right: &Output<Hash>,
     ) -> Output<Hash> {
-        let key = self.prf(kind, height, index, 0);
-        let bm_0 = self.prf(kind, height, index, 1);
-        let bm_1 = self.prf(kind, height, index, 2);
+        let [key, bm_0, bm_1] = self.prf_outputs(kind, height, index, [0, 1, 2]);
 
         let mut h = Hash::new();
         let mut index = 0;
@@ -188,8 +202,7 @@ where
     fn chain(&self, chain_index: u16, hash_index: u8, element: &Element<Self>) -> Element<Self> {
         let chain_index = u32::from(chain_index);
         let hash_index = u32::from(hash_index);
-        let key = self.prf(0, chain_index, hash_index, 0);
-        let bm = self.prf(0, chain_index, hash_index, 1);
+        let [key, bm] = self.prf_outputs(0, chain_index, hash_index, [0, 1]);
         let mut index = 0;
 
         let mut digest = Hash::new();
