@@ -94,6 +94,41 @@ impl<Hash: Digest + Clone, H: Unsigned, O> Rfc<Hash, H, O> {
         digest.update([bit_mask]);
         digest.finalize()
     }
+    
+    // RFC 8391, Section 4.1.4, Algorithm 7 (RAND_HASH).
+    // Uses L-tree (kind 1) and hash tree (kind 2) addresses.
+    fn rand_hash(
+        &self,
+        kind: u8,
+        height: u32,
+        index: u32,
+        left: &Output<Hash>,
+        right: &Output<Hash>,
+    ) -> Output<Hash> {
+        let key = self.prf(kind, height, index, 0);
+        let bm_0 = self.prf(kind, height, index, 1);
+        let bm_1 = self.prf(kind, height, index, 2);
+
+        let mut h = Hash::new();
+        let mut index = 0;
+        let mut prefix = Output::<Hash>::default();
+        prefix[Hash::OutputSize::USIZE - 1] = 1;
+        h.update(&prefix[Hash::OutputSize::USIZE - prefix_len(Hash::OutputSize::USIZE)..]);
+
+        h.update(&key);
+        h.update(bm_0.map(|x| {
+            let byte = x ^ left[index];
+            index += 1;
+            byte
+        }));
+        index = 0;
+        h.update(bm_1.map(|x| {
+            let byte = x ^ right[index];
+            index += 1;
+            byte
+        }));
+        h.finalize()
+    }
 }
 
 impl<Hash: Digest + Clone, H, O> merkle::Scheme for Rfc<Hash, H, O>
@@ -138,43 +173,6 @@ where
             self.rand_hash(2, u32::from(height), index, left, right),
             index,
         )
-    }
-}
-
-impl<Hash: Digest + Clone, H: Unsigned, O> Rfc<Hash, H, O> {
-    // RFC 8391, Section 4.1.4, Algorithm 7 (RAND_HASH).
-    // Uses L-tree (kind 1) and hash tree (kind 2) addresses.
-    fn rand_hash(
-        &self,
-        kind: u8,
-        height: u32,
-        index: u32,
-        left: &Output<Hash>,
-        right: &Output<Hash>,
-    ) -> Output<Hash> {
-        let key = self.prf(kind, height, index, 0);
-        let bm_0 = self.prf(kind, height, index, 1);
-        let bm_1 = self.prf(kind, height, index, 2);
-
-        let mut h = Hash::new();
-        let mut index = 0;
-        let mut prefix = Output::<Hash>::default();
-        prefix[Hash::OutputSize::USIZE - 1] = 1;
-        h.update(&prefix[Hash::OutputSize::USIZE - prefix_len(Hash::OutputSize::USIZE)..]);
-
-        h.update(&key);
-        h.update(bm_0.map(|x| {
-            let byte = x ^ left[index];
-            index += 1;
-            byte
-        }));
-        index = 0;
-        h.update(bm_1.map(|x| {
-            let byte = x ^ right[index];
-            index += 1;
-            byte
-        }));
-        h.finalize()
     }
 }
 
